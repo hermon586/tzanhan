@@ -89,6 +89,7 @@ class MainActivity : ComponentActivity() {
         handleIntent(intent)
         requestNotificationPermissionIfNeeded()
         val controller = freefall.controller
+        controller.checkForUpdatesIfDue()
         setContent {
             val settings by controller.settings.state.collectAsState()
             val memoryEntries by controller.memoryStore.entries.collectAsState()
@@ -96,6 +97,7 @@ class MainActivity : ComponentActivity() {
             val account by controller.account.collectAsState()
             val signInState by controller.signInState.collectAsState()
             val screenControl by controller.screenControl.collectAsState()
+            val availableUpdate by controller.availableUpdate.collectAsState()
             // Re-evaluate system permission grants only when permissionRevision increments (e.g. onResume or permission result).
             val canDrawOverlay = remember(permissionRevision) { overlayPermissionGranted(this) }
             val canReadNotifications = remember(permissionRevision) { FreefallNotificationListener.isPermissionGranted(this) }
@@ -141,6 +143,8 @@ class MainActivity : ComponentActivity() {
                     account = account,
                     signInState = signInState,
                     screenControl = screenControl,
+                    availableUpdate = availableUpdate,
+                    onDismissUpdate = controller::dismissUpdate,
                     canDrawOverlay = canDrawOverlay,
                     canReadNotifications = canReadNotifications,
                     ignoringBatteryOptimizations = ignoringBatteryOptimizations,

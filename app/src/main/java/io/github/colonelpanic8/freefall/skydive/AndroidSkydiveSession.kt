@@ -95,6 +95,7 @@ internal class AndroidSkydiveSession(
     private val headset: HeadsetRequest? = null,
     private val mainRoutes: List<ScreenRoute> = emptyList(),
     private val virtualRouteFactory: (() -> ScreenRoute)? = null,
+    private val virtualDisplayAvailable: () -> Boolean = { virtualRouteFactory != null },
     private val signalerFactory: ((virtualDisplay: Boolean, ttsReplies: Boolean, continuationNote: String?) -> SkydiveSignaling)? = null,
     private val activeDisplayId: () -> Int = { Display.DEFAULT_DISPLAY },
     private val microphone: () -> String? = { "This session has no microphone." },
@@ -149,7 +150,8 @@ internal class AndroidSkydiveSession(
         private set
     override val backend get() = route.name
     override val supportsPinch get() = ::route.isInitialized && route.supportsPinch
-    override val supportsBackgroundSwitch get() = virtualRouteFactory != null && mainRoutes.isNotEmpty() && signalerFactory != null
+    override val supportsBackgroundSwitch
+        get() = virtualRouteFactory != null && virtualDisplayAvailable() && mainRoutes.isNotEmpty() && signalerFactory != null
     private val isVirtual get() = ::route.isInitialized && route.virtualDisplay
 
     @Volatile private var virtualSince = System.currentTimeMillis()
@@ -321,6 +323,9 @@ internal class AndroidSkydiveSession(
         if (virtualRouteFactory == null || signalerFactory == null || mainRoutes.isEmpty()) {
             return "מעבר למסך ברקע אינו זמין במכשיר זה"
         }
+        if (background && !virtualDisplayAvailable()) {
+            return "Shizuku אינו זמין כרגע — לא ניתן לעבור למסך ברקע."
+        }
         if (stopped) return "Freefall has stopped."
         unavailable()?.let { return it }
         if (!background && (keyguard.isKeyguardLocked || !power.isInteractive)) {
@@ -353,8 +358,11 @@ internal class AndroidSkydiveSession(
         val buildVirtual = virtualRouteFactory ?: throw SkydiveRejected("מעבר למסך ברקע אינו זמין במכשיר זה")
         val buildSignaler = signalerFactory ?: throw SkydiveRejected("מעבר למסך ברקע אינו זמין במכשיר זה")
         if (mainRoutes.isEmpty()) throw SkydiveRejected("מעבר למסך ברקע אינו זמין במכשיר זה")
-        // Validate screen/lock state BEFORE tearing down the active session so a rejected switch doesn't kill it.
+        // Validate screen/lock state AND target route availability BEFORE tearing down the active session.
         checkScreen(allowLocked = background)
+        if (background && !virtualDisplayAvailable()) {
+            throw SkydiveRejected("Shizuku אינו זמין כרגע — לא ניתן לעבור למסך ברקע.")
+        }
         resetVisualState()
         return withContext(Dispatchers.Default) {
             budget.run("סוגר את החיבור הקודם", 4_000L) {
@@ -736,29 +744,40 @@ internal class AndroidSkydiveSession(
                                     }
                                     return@use
                                 }
-                                if (stamp.sequence < minVirtualSequence && System.nanoTime() < virtualLaunchDeadlineNanos) {
-                                    return@use
+                                if (stamp.sequence < minVirtualSequence) {
+                                    if (System.nanoTime() < virtualLaunchDeadlineNanos) {
+                                        return@use
+                                    }
+                                    lastSentVirtualSequence = Long.MIN_VALUE
                                 }
                             }
                             val activeCursor = cursor
-                            val mustSendNow =
+                            val forceEncode =
                                 !mediaHealthy ||
                                     frameFor != background ||
-                                    sentGeneration != generation ||
-                                    started - lastSentAt >= STATIC_KEEPALIVE_MS
+                                    sentGeneration != generation
+                            val keepaliveDue = started - lastSentAt >= STATIC_KEEPALIVE_MS
                             val knownUnchangedVirtual =
-                                stamp != null &&
+                                !forceEncode &&
+                                    stamp != null &&
                                     stamp.sequence == lastSentVirtualSequence &&
                                     activeCursor == lastSentCursor
                             val changed =
                                 if (knownUnchangedVirtual) {
-                                    if (mustSendNow && video.resendCached(peer)) {
+                                    if (keepaliveDue && video.resendCached(peer)) {
                                         lastSentAt = started
                                     }
                                     false
                                 } else {
-                                    val contentChanged = video.send(it.bitmap, activeCursor, peer, forceSend = mustSendNow)
-                                    if (contentChanged || mustSendNow) {
+                                    val contentChanged =
+                                        video.send(
+                                            it.bitmap,
+                                            activeCursor,
+                                            peer,
+                                            forceEncode = forceEncode,
+                                            allowKeepalive = keepaliveDue,
+                                        )
+                                    if (contentChanged || forceEncode || keepaliveDue) {
                                         lastSentAt = started
                                     }
                                     lastSentCursor = activeCursor
@@ -1185,6 +1204,27 @@ internal fun formatScreenControlFailure(
     }
 }
 
+internal object FrameDiff {
+    /** Full byte-exact RGBA comparison with zero allocations; catches any single-pixel change. */
+    fun sameRgba(
+        a: ByteBuffer,
+        b: ByteBuffer,
+        byteCount: Int,
+    ): Boolean {
+        var offset = 0
+        val longLimit = byteCount - 7
+        while (offset < longLimit) {
+            if (a.getLong(offset) != b.getLong(offset)) return false
+            offset += 8
+        }
+        while (offset < byteCount) {
+            if (a.get(offset) != b.get(offset)) return false
+            offset++
+        }
+        return true
+    }
+}
+
 private class ScreenVideo(
     private val display: SkydiveDisplay,
     private val placeText: Boolean,
@@ -1195,21 +1235,25 @@ private class ScreenVideo(
     private var canvas: Canvas? = null
     private val destRect = Rect(0, 0, display.width, display.height)
     private val rgba = ByteBuffer.allocateDirect(byteCount)
+    private var lastRgba: ByteBuffer? = null
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val lumaLock = Any()
     private var cachedI420: JavaI420Buffer? = null
     private var cachedDetail: ScreenDetail? = null
     private var imageUpToDate = false
-    private var lastHash = 0L
-    private var hasLastHash = false
+    private var hasLastFrame = false
     private var lastPointer: ScreenPoint? = null
 
-    /** Encodes and sends [bitmap], or skips/reuses the cached I420 frame when pixels and cursor are unchanged. Returns true if changed. */
+    /**
+     * Encodes and sends [bitmap], or skips/reuses the cached I420 frame only when [!forceEncode]
+     * and every pixel + cursor match byte-for-byte. Returns true if the frame content changed.
+     */
     fun send(
         bitmap: Bitmap,
         pointer: ScreenPoint?,
         peer: SkydivePeer,
-        forceSend: Boolean = true,
+        forceEncode: Boolean = true,
+        allowKeepalive: Boolean = false,
     ): Boolean {
         val directCopy =
             pointer == null &&
@@ -1236,12 +1280,22 @@ private class ScreenVideo(
             imageUpToDate = true
             target.copyPixelsToBuffer(rgba)
         }
-        val hash = fingerprintRgba(rgba, byteCount)
-        val unchanged = hasLastHash && hash == lastHash && pointer == lastPointer && cachedI420 != null
+        val prev = lastRgba
+        val unchanged =
+            !forceEncode &&
+                hasLastFrame &&
+                prev != null &&
+                pointer == lastPointer &&
+                cachedI420 != null &&
+                FrameDiff.sameRgba(rgba, prev, byteCount)
         if (unchanged) {
-            if (forceSend) resendCached(peer)
+            if (allowKeepalive) resendCached(peer)
             return false
         }
+        val snapshotBuffer = prev ?: ByteBuffer.allocateDirect(byteCount).also { lastRgba = it }
+        rgba.clear()
+        snapshotBuffer.clear()
+        snapshotBuffer.put(rgba)
         rgba.rewind()
         val buffer = JavaI420Buffer.allocate(display.width, display.height)
         try {
@@ -1266,9 +1320,8 @@ private class ScreenVideo(
             cachedI420 = buffer
             cachedDetail = null
         }
-        lastHash = hash
         lastPointer = pointer
-        hasLastHash = true
+        hasLastFrame = true
         buffer.retain()
         val frame = VideoFrame(buffer, 0, System.nanoTime())
         try {
@@ -1315,32 +1368,10 @@ private class ScreenVideo(
             cachedI420 = null
             cachedDetail = null
         }
+        lastRgba = null
+        hasLastFrame = false
         image?.recycle()
         image = null
         canvas = null
-    }
-
-    private fun fingerprintRgba(
-        buffer: ByteBuffer,
-        size: Int,
-    ): Long {
-        var h = FNV_OFFSET_BASIS
-        var offset = 0
-        val limit = size - 8
-        while (offset <= limit) {
-            h = (h xor buffer.getLong(offset)) * FNV_PRIME
-            offset += HASH_STRIDE_BYTES
-        }
-        if (limit >= 0) {
-            h = (h xor buffer.getLong(limit)) * FNV_PRIME
-        }
-        return h
-    }
-
-    private companion object {
-        // 28 bytes (7 pixels) is coprime to 16-pixel-aligned row widths so every row shifts sample columns.
-        const val HASH_STRIDE_BYTES = 28
-        const val FNV_OFFSET_BASIS = -3750763034362895579L
-        const val FNV_PRIME = 1099511628211L
     }
 }

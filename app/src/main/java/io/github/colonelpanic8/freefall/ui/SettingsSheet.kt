@@ -107,6 +107,17 @@ internal fun Context.openNotificationListenerSettings() {
     }
 }
 
+internal fun Context.openAppDetailsSettings() {
+    try {
+        startActivity(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri())
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+    } catch (_: ActivityNotFoundException) {
+        Toast.makeText(this, "פתח הגדרות ← אפליקציות ← צנחן ← 3 נקודות ← אפשר הגדרות מוגבלות.", Toast.LENGTH_LONG).show()
+    }
+}
+
 internal fun Context.openBatteryOptimizationSettings() {
     try {
         startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
@@ -698,10 +709,21 @@ private fun ColumnScope.ScreenControlSection(
 
     SectionLabel("שליטה במסך")
 
-    if (!advancedModeActive && accessibilityRoute != null) {
+    if (!advancedModeActive) {
+        val context = LocalContext.current
+        if (settings.virtualDisplay) {
+            SurfaceGroup {
+                SettingSwitchRow(
+                    title = "מסך ברקע כברירת מחדל",
+                    subtitle = "מופעל כרגע אך Shizuku אינו זמין. כבה כדי לעבוד על המסך הראשי או הפעל את Shizuku.",
+                    checked = settings.virtualDisplay,
+                    onCheckedChange = onVirtualDisplayChange,
+                )
+            }
+        }
         SurfaceGroup {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                RouteStatusRow(accessibilityRoute)
+                RouteStatusRow(checkNotNull(accessibilityRoute))
                 if (Build.VERSION.SDK_INT >= 30) {
                     if (accessibilityRoute.health == ScreenRouteStatus.Health.READY) {
                         FilledTonalButton(
@@ -712,12 +734,35 @@ private fun ColumnScope.ScreenControlSection(
                             Text("הגדרות נגישות", style = MaterialTheme.typography.labelLarge)
                         }
                     } else {
-                        Button(
-                            onClick = onOpenAccessibilitySettings,
-                            modifier = Modifier.heightIn(min = 48.dp),
-                            shape = MaterialTheme.shapes.small,
+                        if (Build.VERSION.SDK_INT >= 33) {
+                            Text(
+                                text =
+                                    "באנדרואיד 13+: קודם נסה להפעיל נגישות. אם המתג חסום באפור, " +
+                                        "פתח 'פרטי אפליקציה' ← 3 נקודות (⋮) ← אפשר הגדרות מוגבלות, וחזור להפעיל.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text("הפעל נגישות מובנית", style = MaterialTheme.typography.labelLarge)
+                            Button(
+                                onClick = onOpenAccessibilitySettings,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                                shape = MaterialTheme.shapes.small,
+                            ) {
+                                Text("הפעל נגישות מובנית", style = MaterialTheme.typography.labelLarge)
+                            }
+                            if (Build.VERSION.SDK_INT >= 33) {
+                                FilledTonalButton(
+                                    onClick = { context.openAppDetailsSettings() },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                    shape = MaterialTheme.shapes.small,
+                                ) {
+                                    Text("פרטי אפליקציה", style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
                         }
                     }
                 }
@@ -841,11 +886,16 @@ private fun ColumnScope.ScreenControlSection(
         )
     }
 
-    AnimatedVisibility(visible = virtualDisplayAvailable) {
+    AnimatedVisibility(visible = virtualDisplayAvailable || settings.virtualDisplay) {
         SurfaceGroup {
             SettingSwitchRow(
                 title = "מסך ברקע כברירת מחדל",
-                subtitle = "כל שיחה תתחיל במסך נפרד. אפשר לעבור בין המסכים בקול בכל רגע.",
+                subtitle =
+                    if (virtualDisplayAvailable) {
+                        "כל שיחה תתחיל במסך נפרד. אפשר לעבור בין המסכים בקול בכל רגע."
+                    } else {
+                        "מופעל כרגע אך Shizuku אינו זמין. כבה כדי לעבוד על המסך הראשי או הפעל את Shizuku."
+                    },
                 checked = settings.virtualDisplay,
                 onCheckedChange = onVirtualDisplayChange,
             )
@@ -1295,10 +1345,13 @@ private fun VoiceAssistantSettingsPage(
         }
 
         // 2. Session & speech
+        val showHandsFree = virtualDisplayReady || (virtualDisplaySupported && shizukuInstalled && settings.assistantHandsFree)
+        val showAllowLocked = virtualDisplayReady || settings.allowLockedAssistant
+        val showNotifSummary = (virtualDisplayReady && canReadNotifications) || settings.shareNotificationSummary
         SectionLabel("הפעלה והקראה קולית")
         SurfaceGroup {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                AnimatedVisibility(visible = virtualDisplayReady) {
+                AnimatedVisibility(visible = showHandsFree) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         SettingSwitchRow(
                             title = "מסך ברקע ללא ידיים",
@@ -1309,6 +1362,10 @@ private fun VoiceAssistantSettingsPage(
                             onCheckedChange = onAssistantHandsFreeChange,
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+                }
+                AnimatedVisibility(visible = showAllowLocked) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         SettingSwitchRow(
                             title = "אפשר שימוש כשהמסך נעול",
                             subtitle =
@@ -1316,18 +1373,18 @@ private fun VoiceAssistantSettingsPage(
                             checked = settings.allowLockedAssistant,
                             onCheckedChange = onAllowLockedChange,
                         )
-                        AnimatedVisibility(visible = canReadNotifications) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                                SettingSwitchRow(
-                                    title = "שתף תקציר התראות",
-                                    subtitle =
-                                        "שולח עד 10 התראות אחרונות ל-Skydive בתחילת כל סשן במסך ברקע.",
-                                    checked = settings.shareNotificationSummary,
-                                    onCheckedChange = onNotificationSummaryChange,
-                                )
-                            }
-                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+                }
+                AnimatedVisibility(visible = showNotifSummary) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        SettingSwitchRow(
+                            title = "שתף תקציר התראות",
+                            subtitle =
+                                "שולח עד 10 התראות אחרונות ל-Skydive בתחילת כל סשן במסך ברקע.",
+                            checked = settings.shareNotificationSummary,
+                            onCheckedChange = onNotificationSummaryChange,
+                        )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
                 }

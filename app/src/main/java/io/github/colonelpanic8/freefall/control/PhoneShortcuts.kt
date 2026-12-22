@@ -95,7 +95,7 @@ internal object PhoneShortcuts {
         memoryLookup: (String) -> Pair<String, String>?,
         fallbackHint: String,
     ): ContactMatch =
-        when (val resolution = ContactLookup.resolve(context, recipient, memoryLookup)) {
+        when (val resolution = ContactLookup.resolve(context, recipient, memoryLookup, fresh = true)) {
             is ContactResolution.Unique -> {
                 resolution.match
             }

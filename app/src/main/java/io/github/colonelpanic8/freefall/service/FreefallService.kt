@@ -354,7 +354,7 @@ class FreefallService : Service() {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
             context.getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(CHANNEL_ID, "סשן שיתוף מסך חי", NotificationManager.IMPORTANCE_LOW).apply {
-                    description = "מוצגת בזמן ש-Freefall משתף את המסך עם Skydive."
+                    description = "מוצגת בזמן שצנחן משתף את המסך עם Skydive."
                 },
             )
         }

@@ -87,6 +87,7 @@ import io.github.colonelpanic8.freefall.control.ScreenControlStatus
 import io.github.colonelpanic8.freefall.control.ScreenPrimitives
 import io.github.colonelpanic8.freefall.control.ScreenRouteStatus
 import io.github.colonelpanic8.freefall.control.ShizukuControlHost
+import io.github.colonelpanic8.freefall.data.AvailableUpdate
 import io.github.colonelpanic8.freefall.data.MemoryEntry
 import io.github.colonelpanic8.freefall.data.OverlayRestMode
 import io.github.colonelpanic8.freefall.data.SettingsSnapshot
@@ -106,6 +107,8 @@ internal fun FreefallApp(
     account: ChatGptAccount?,
     signInState: SignInState,
     screenControl: ScreenControlStatus,
+    availableUpdate: AvailableUpdate? = null,
+    onDismissUpdate: () -> Unit = {},
     canDrawOverlay: Boolean,
     canReadNotifications: Boolean,
     ignoringBatteryOptimizations: Boolean,
@@ -197,6 +200,49 @@ internal fun FreefallApp(
                             .padding(horizontal = 18.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
+                    if (!session.active && availableUpdate != null) {
+                        val context = LocalContext.current
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = colors.primaryContainer,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "גרסה חדשה של צנחן זמינה (v${availableUpdate.versionName})",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.onPrimaryContainer,
+                                    )
+                                    Text(
+                                        "הורד את ה־APK המעודכן מ־GitHub Releases.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onPrimaryContainer.copy(alpha = 0.85f),
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Intent.ACTION_VIEW, availableUpdate.downloadUrl.toUri())
+                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                            )
+                                        }
+                                    },
+                                ) {
+                                    Text("הורד", color = colors.onPrimaryContainer)
+                                }
+                                TextButton(onClick = onDismissUpdate) {
+                                    Text("סגור", color = colors.onPrimaryContainer)
+                                }
+                            }
+                        }
+                    }
+
                     session.errorBanner?.let { error ->
                         val shizukuRoute = screenControl.routes.firstOrNull { it.id == "shizuku" }
                         val duplicatedByCard =
@@ -545,6 +591,8 @@ private fun ReadyAndSetupContent(
     account: ChatGptAccount?,
     signInState: SignInState,
     screenControl: ScreenControlStatus,
+    availableUpdate: AvailableUpdate? = null,
+    onDismissUpdate: () -> Unit = {},
     canDrawOverlay: Boolean,
     shizukuSupported: Boolean,
     virtualDisplaySupported: Boolean,
@@ -629,6 +677,22 @@ private fun ReadyAndSetupContent(
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.onSurfaceVariant,
                 )
+                if (Build.VERSION.SDK_INT >= 33) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text =
+                                "באנדרואיד 13+: קודם נסה להפעיל את הנגישות. אם המתג חסום באפור ('הגדרה מוגבלת'), " +
+                                    "לחץ על 'פרטי אפליקציה' ← 3 נקודות (⋮) ← אפשר הגדרות מוגבלות, וחזור להפעיל.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -640,6 +704,15 @@ private fun ReadyAndSetupContent(
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Text("הפעל נגישות מובנית")
+                        }
+                    }
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        FilledTonalButton(
+                            onClick = { context.openAppDetailsSettings() },
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text("פרטי אפליקציה")
                         }
                     }
                     if (shizukuErrored) {

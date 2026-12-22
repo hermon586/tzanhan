@@ -154,7 +154,7 @@ internal class AssistantCard(
 
         val title =
             TextView(context).apply {
-                text = "Freefall"
+                text = "צנחן"
                 textDirection = View.TEXT_DIRECTION_FIRST_STRONG
                 textAlignment = View.TEXT_ALIGNMENT_TEXT_START
                 setTextColor(Color.WHITE)
@@ -163,7 +163,7 @@ internal class AssistantCard(
             }
         val body =
             TextView(context).apply {
-                text = "מפעיל את Freefall…"
+                text = "מפעיל את צנחן…"
                 textDirection = View.TEXT_DIRECTION_FIRST_STRONG
                 textAlignment = View.TEXT_ALIGNMENT_TEXT_START
                 setTextColor(OverlayPalette.MUTED)
@@ -268,7 +268,7 @@ internal class AssistantCard(
         val locked = fromKeyguard || keyguard?.isKeyguardLocked == true || keyguard?.isDeviceLocked == true || power?.isInteractive == false
         when (val result = controller.startFromAssistant(locked, headset)) {
             is AssistantLaunchResult.Started -> {
-                if (!locked && !result.virtualDisplay && !result.assistantMode) {
+                if (!locked && !result.virtualDisplay) {
                     hide()
                     return
                 }
@@ -291,6 +291,7 @@ internal class AssistantCard(
 
             is AssistantLaunchResult.NeedsSetup -> {
                 if (!locked) {
+                    controller.showSetupError(result.reason)
                     openMainApp()
                     hide()
                     return
@@ -347,7 +348,7 @@ internal class AssistantCard(
             }
         titleView?.text =
             when {
-                !state.active -> "Freefall נעצר"
+                !state.active -> "צנחן נעצר"
                 state.phase == SessionPhase.CONNECTING -> "מתחבר$suffix"
                 state.speaking -> "מדבר$suffix"
                 state.phase == SessionPhase.ACTING -> "פועל$suffix"
@@ -380,7 +381,7 @@ internal class AssistantCard(
                 }
 
                 else -> {
-                    "דבר אל Freefall…"
+                    "דבר אל צנחן…"
                 }
             }
         interruptButton?.visibility = if (state.canInterrupt) View.VISIBLE else View.GONE
@@ -390,7 +391,7 @@ internal class AssistantCard(
     }
 
     private fun renderSetupNotice(reason: String) {
-        titleView?.text = "Freefall"
+        titleView?.text = "צנחן"
         bodyView?.text = reason
         interruptButton?.visibility = View.GONE
         muteButton?.visibility = View.GONE

@@ -120,6 +120,7 @@ internal object ContactLookup {
         context: Context,
         rawQuery: String,
         memoryLookup: (String) -> Pair<String, String>? = { null },
+        fresh: Boolean = false,
     ): ContactResolution {
         val query = rawQuery.trim()
         if (query.isEmpty()) return ContactResolution.NotFound
@@ -134,7 +135,7 @@ internal object ContactLookup {
             synchronized(cacheLock) { cachedContacts = null }
             return ContactResolution.NotFound
         }
-        val (contacts, fromCache) = loadContacts(context, forceRefresh = false)
+        val (contacts, fromCache) = loadContacts(context, forceRefresh = fresh)
         val resolution = resolveFromList(query, contacts)
         if (resolution is ContactResolution.NotFound && fromCache) {
             return resolveFromList(query, loadContacts(context, forceRefresh = true).first)

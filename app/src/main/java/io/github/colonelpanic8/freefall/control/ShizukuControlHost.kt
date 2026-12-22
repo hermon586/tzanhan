@@ -244,6 +244,9 @@ class ShizukuControlHost internal constructor(
         onAccessChanged = listener
     }
 
+    /** Live synchronous Shizuku readiness check before tearing down an active session for a display switch. */
+    fun isLiveReady(): Boolean = runCatching { bridge.pingBinder() && !bridge.isPreV11() && bridge.permissionGranted() }.getOrDefault(false)
+
     private fun notifyAccessChanged() {
         if (listenersRegistered) {
             onAccessChanged()

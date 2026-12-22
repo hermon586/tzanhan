@@ -30,6 +30,8 @@ import io.github.colonelpanic8.freefall.control.ScreenPrimitives
 import io.github.colonelpanic8.freefall.control.ScreenRouteStatus
 import io.github.colonelpanic8.freefall.control.ShizukuControlHost
 import io.github.colonelpanic8.freefall.control.ShizukuRouteTracker
+import io.github.colonelpanic8.freefall.data.AppUpdateChecker
+import io.github.colonelpanic8.freefall.data.AvailableUpdate
 import io.github.colonelpanic8.freefall.data.FreefallMemoryStore
 import io.github.colonelpanic8.freefall.data.FreefallSettings
 import io.github.colonelpanic8.freefall.data.TtsMode
@@ -77,6 +79,100 @@ internal data class SessionProfile(
     val forceTts: Boolean,
     val headset: HeadsetRequest? = null,
 )
+
+internal sealed interface DisplayDecision {
+    data object Virtual : DisplayDecision
+
+    data object Main : DisplayDecision
+
+    data class Blocked(
+        val reason: String,
+    ) : DisplayDecision
+}
+
+internal enum class ShizukuPresence {
+    READY,
+    INSTALLED_STOPPED,
+    NOT_INSTALLED,
+    UNKNOWN,
+}
+
+internal object DisplaySelectionLogic {
+    const val VIRTUAL_UNAVAILABLE =
+        "מסך ברקע מופעל כברירת מחדל אך Shizuku אינו זמין כרגע. הפעל את Shizuku או כבה 'מסך ברקע כברירת מחדל' בהגדרות."
+    const val ASSISTANT_SHIZUKU_REQUIRED =
+        "מצב עוזר קולי במסך ברקע מופעל אך Shizuku אינו זמין כרגע. הפעל את Shizuku או כבה 'מסך ברקע ללא ידיים' בהגדרות."
+    const val SHIZUKU_CHECKING = "בודק את זמינות Shizuku… נסה שוב בעוד רגע."
+
+    fun shizukuPresence(
+        virtualDisplaySupported: Boolean,
+        shizukuAccess: String?,
+    ): ShizukuPresence =
+        when {
+            !virtualDisplaySupported -> ShizukuPresence.NOT_INSTALLED
+            shizukuAccess == null -> ShizukuPresence.UNKNOWN
+            shizukuAccess == ShizukuControlHost.ALLOWED -> ShizukuPresence.READY
+            shizukuAccess == ShizukuControlHost.NOT_INSTALLED -> ShizukuPresence.NOT_INSTALLED
+            else -> ShizukuPresence.INSTALLED_STOPPED
+        }
+
+    fun forStandardSession(
+        wantsVirtualDefault: Boolean,
+        virtualDisplaySupported: Boolean,
+        shizukuPresence: ShizukuPresence,
+    ): DisplayDecision {
+        if (!wantsVirtualDefault) return DisplayDecision.Main
+        if (!virtualDisplaySupported) return DisplayDecision.Blocked(VIRTUAL_UNAVAILABLE)
+        return when (shizukuPresence) {
+            ShizukuPresence.READY -> DisplayDecision.Virtual
+            ShizukuPresence.UNKNOWN -> DisplayDecision.Blocked(SHIZUKU_CHECKING)
+            ShizukuPresence.INSTALLED_STOPPED, ShizukuPresence.NOT_INSTALLED -> DisplayDecision.Blocked(VIRTUAL_UNAVAILABLE)
+        }
+    }
+
+    fun forAssistantLaunch(
+        wantsVirtualDefault: Boolean,
+        handsFree: Boolean,
+        virtualDisplaySupported: Boolean,
+        shizukuPresence: ShizukuPresence,
+        mainRouteReady: Boolean,
+        locked: Boolean,
+    ): DisplayDecision {
+        if (locked) {
+            if (!virtualDisplaySupported) {
+                return DisplayDecision.Blocked("Locked assistant mode requires Android 13 or later with Shizuku.")
+            }
+            if (!handsFree && !wantsVirtualDefault) {
+                return DisplayDecision.Blocked(
+                    "Enable Voice assistant mode or Virtual display in Freefall settings to use Freefall while locked.",
+                )
+            }
+            return when (shizukuPresence) {
+                ShizukuPresence.READY -> DisplayDecision.Virtual
+                ShizukuPresence.UNKNOWN -> DisplayDecision.Blocked(SHIZUKU_CHECKING)
+                else -> DisplayDecision.Blocked(ASSISTANT_SHIZUKU_REQUIRED)
+            }
+        }
+        if (wantsVirtualDefault) {
+            if (!virtualDisplaySupported) return DisplayDecision.Blocked(VIRTUAL_UNAVAILABLE)
+            return when (shizukuPresence) {
+                ShizukuPresence.READY -> DisplayDecision.Virtual
+                ShizukuPresence.UNKNOWN -> DisplayDecision.Blocked(SHIZUKU_CHECKING)
+                else -> DisplayDecision.Blocked(VIRTUAL_UNAVAILABLE)
+            }
+        }
+        if (handsFree && virtualDisplaySupported) {
+            when (shizukuPresence) {
+                ShizukuPresence.READY -> return DisplayDecision.Virtual
+                ShizukuPresence.UNKNOWN -> return DisplayDecision.Blocked(SHIZUKU_CHECKING)
+                ShizukuPresence.INSTALLED_STOPPED -> return DisplayDecision.Blocked(ASSISTANT_SHIZUKU_REQUIRED)
+                ShizukuPresence.NOT_INSTALLED -> Unit
+            }
+        }
+        if (mainRouteReady) return DisplayDecision.Main
+        return DisplayDecision.Blocked("Voice assistant requires Android 13 or later with Shizuku.")
+    }
+}
 
 sealed interface AssistantLaunchResult {
     data class Started(
@@ -148,6 +244,8 @@ class FreefallController(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val sharedHttp by lazy { OkHttpClient() }
+    private val updateChecker = AppUpdateChecker(app) { sharedHttp }
+    val availableUpdate: StateFlow<AvailableUpdate?> = updateChecker.availableUpdate
     private val signInHelper = ChatGptSignIn(save = accountStore::save)
     private var signInJob: Job? = null
 
@@ -190,6 +288,12 @@ class FreefallController(
             }
         }
     }
+
+    fun checkForUpdatesIfDue() {
+        scope.launch { updateChecker.checkIfDue() }
+    }
+
+    fun dismissUpdate() = updateChecker.dismiss()
 
     fun refreshScreenControl() {
         refreshJob?.cancel()
@@ -234,6 +338,7 @@ class FreefallController(
         endSession()
         accountStore.clear()
         memoryStore.clear()
+        settings.setCustomInstructions("")
     }
 
     fun requestShizukuAccess() {
@@ -294,17 +399,46 @@ class FreefallController(
         mutableSession.value = mutableSession.value.copy(errorBanner = null)
     }
 
+    fun showSetupError(reason: String) {
+        if (!mutableSession.value.active) {
+            mutableSession.value = mutableSession.value.copy(errorBanner = reason)
+        }
+    }
+
+    private fun currentShizukuPresence(): ShizukuPresence =
+        DisplaySelectionLogic.shizukuPresence(virtualDisplaySupported, mutableScreenControl.value.shizukuAccess)
+
     fun startOrFollowUp(
         prompt: String?,
         returnToSharedApp: () -> Unit,
     ) {
         val clean = prompt?.trim().orEmpty()
         if (followUp(clean, returnToSharedApp)) return
-        val shizukuReady = mutableScreenControl.value.shizukuReady
+        val decision =
+            DisplaySelectionLogic.forStandardSession(
+                wantsVirtualDefault = settings.current.virtualDisplay,
+                virtualDisplaySupported = virtualDisplaySupported,
+                shizukuPresence = currentShizukuPresence(),
+            )
+        val useVirtual =
+            when (decision) {
+                DisplayDecision.Virtual -> {
+                    true
+                }
+
+                DisplayDecision.Main -> {
+                    false
+                }
+
+                is DisplayDecision.Blocked -> {
+                    mutableSession.value = mutableSession.value.copy(errorBanner = decision.reason)
+                    return
+                }
+            }
         val profile =
             SessionProfile(
                 mode = SessionMode.SCREEN_SHARE,
-                virtualDisplay = settings.current.virtualDisplay && virtualDisplaySupported && shizukuReady,
+                virtualDisplay = useVirtual,
                 forceLiveMic = false,
                 forceTts = false,
             )
@@ -317,17 +451,37 @@ class FreefallController(
     ) {
         val clean = prompt?.trim().orEmpty()
         if (followUp(clean, returnToSharedApp)) return
-        val shizukuReady = virtualDisplaySupported && mutableScreenControl.value.shizukuReady
-        if (!shizukuReady && !FreefallAccessibilityService.isRunning) {
-            mutableSession.value = SessionUiState(errorBanner = "Voice assistant requires Android 13 or later with Shizuku.")
-            return
-        }
+        val mainRouteReady = mutableScreenControl.value.ready || FreefallAccessibilityService.isRunning
+        val decision =
+            DisplaySelectionLogic.forAssistantLaunch(
+                wantsVirtualDefault = settings.current.virtualDisplay,
+                handsFree = true,
+                virtualDisplaySupported = virtualDisplaySupported,
+                shizukuPresence = currentShizukuPresence(),
+                mainRouteReady = mainRouteReady,
+                locked = false,
+            )
+        val useVirtual =
+            when (decision) {
+                DisplayDecision.Virtual -> {
+                    true
+                }
+
+                DisplayDecision.Main -> {
+                    false
+                }
+
+                is DisplayDecision.Blocked -> {
+                    mutableSession.value = SessionUiState(errorBanner = decision.reason)
+                    return
+                }
+            }
         val profile =
             SessionProfile(
                 mode = SessionMode.VOICE_ASSISTANT,
-                virtualDisplay = shizukuReady,
+                virtualDisplay = useVirtual,
                 forceLiveMic = true,
-                forceTts = shizukuReady,
+                forceTts = useVirtual,
             )
         startSession(clean, profile, returnToSharedApp)
     }
@@ -534,42 +688,38 @@ class FreefallController(
             return AssistantLaunchResult.NeedsSetup("Open Freefall to sign in to ChatGPT.")
         }
         val handsFree = settings.current.assistantHandsFree
-        val shizukuReady = virtualDisplaySupported && mutableScreenControl.value.shizukuReady
-        val accessibilityReady = FreefallAccessibilityService.isRunning
-        if (handsFree && !shizukuReady && (!accessibilityReady || locked)) {
-            return AssistantLaunchResult.NeedsSetup("Voice assistant requires Android 13 or later with Shizuku.")
-        }
+        val mainRouteReady = mutableScreenControl.value.ready || FreefallAccessibilityService.isRunning
         if (!handsFree && !settings.current.liveMic) {
             return AssistantLaunchResult.NeedsSetup("Turn on Live microphone in Freefall to use voice assistant.")
         }
         if (!hasMicPermission()) {
             return AssistantLaunchResult.NeedsSetup("Open Freefall to allow microphone access.")
         }
+        val decision =
+            DisplaySelectionLogic.forAssistantLaunch(
+                wantsVirtualDefault = settings.current.virtualDisplay,
+                handsFree = handsFree,
+                virtualDisplaySupported = virtualDisplaySupported,
+                shizukuPresence = currentShizukuPresence(),
+                mainRouteReady = mainRouteReady,
+                locked = locked,
+            )
         val useVirtual =
-            if (handsFree) {
-                shizukuReady
-            } else {
-                settings.current.virtualDisplay && shizukuReady
+            when (decision) {
+                DisplayDecision.Virtual -> true
+                DisplayDecision.Main -> false
+                is DisplayDecision.Blocked -> return AssistantLaunchResult.NeedsSetup(decision.reason)
             }
-        if (locked && !useVirtual) {
-            val detail =
-                if (!virtualDisplaySupported) {
-                    "Locked assistant mode requires Android 13 or later with Shizuku."
-                } else {
-                    "Enable Voice assistant mode or Virtual display in Freefall settings to use Freefall while locked."
-                }
-            return AssistantLaunchResult.NeedsSetup(detail)
-        }
         val profile =
             SessionProfile(
-                mode = if (handsFree) SessionMode.VOICE_ASSISTANT else SessionMode.SCREEN_SHARE,
+                mode = if (useVirtual) SessionMode.VOICE_ASSISTANT else SessionMode.SCREEN_SHARE,
                 virtualDisplay = useVirtual,
                 forceLiveMic = handsFree,
                 forceTts = useVirtual,
                 headset = headset,
             )
         startSession(cleanPrompt = "", profile = profile, returnToSharedApp = {})
-        return AssistantLaunchResult.Started(virtualDisplay = useVirtual, assistantMode = handsFree)
+        return AssistantLaunchResult.Started(virtualDisplay = useVirtual, assistantMode = useVirtual)
     }
 
     fun sendVirtualTap(
@@ -643,11 +793,11 @@ class FreefallController(
             when {
                 state.assistantMode -> "עוזר קולי"
                 virtual -> "מסך ברקע"
-                else -> "Freefall"
+                else -> "צנחן"
             }
         val title =
             when {
-                paused -> "מושהה · Freefall פתוח"
+                paused -> "מושהה · צנחן פתוח"
                 state.phase == SessionPhase.CONNECTING -> "מתחבר · $suffix"
                 state.speaking -> "מדבר · $suffix"
                 state.phase == SessionPhase.ACTING -> "פועל · $suffix"
@@ -667,7 +817,7 @@ class FreefallController(
                 }
 
                 paused -> {
-                    state.latestReply ?: "שיתוף המסך מושהה כש-Freefall פתוח."
+                    state.latestReply ?: "שיתוף המסך מושהה כשצנחן פתוח."
                 }
 
                 state.assistantMode -> {
@@ -819,7 +969,8 @@ class FreefallController(
                     },
                 virtualDisplay = isVirt,
                 ttsReplies = ttsOn,
-                supportsBackgroundSwitch = buildVirtualRoute != null && mainRoutes.isNotEmpty(),
+                supportsBackgroundSwitch =
+                    buildVirtualRoute != null && mainRoutes.isNotEmpty() && mutableScreenControl.value.shizukuReady,
                 customInstructions = settings.current.customInstructions,
                 memorySummary = memoryStore::promptSummary,
                 continuationNote = continuationNote,
@@ -847,6 +998,7 @@ class FreefallController(
             headset = profile.headset,
             mainRoutes = mainRoutes,
             virtualRouteFactory = buildVirtualRoute,
+            virtualDisplayAvailable = { virtualDisplaySupported && shizukuHost?.isLiveReady() == true },
             signalerFactory = buildSignaler,
             activeDisplayId = { attempt.display?.displayId ?: Display.DEFAULT_DISPLAY },
             budget = budget,

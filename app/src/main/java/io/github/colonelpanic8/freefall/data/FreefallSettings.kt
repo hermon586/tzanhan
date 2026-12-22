@@ -120,7 +120,10 @@ class FreefallSettings(
     fun setCustomInstructions(text: String) {
         val clean = text.trim().take(MAX_CUSTOM_INSTRUCTIONS)
         if (mutable.value.customInstructions == clean) return
-        prefs.edit { putString(KEY_CUSTOM_INSTRUCTIONS, clean) }
+        access.edit { putString(KEY_CUSTOM_INSTRUCTIONS, clean) }
+        if (prefs.contains(KEY_CUSTOM_INSTRUCTIONS)) {
+            prefs.edit { remove(KEY_CUSTOM_INSTRUCTIONS) }
+        }
         mutable.value = mutable.value.copy(customInstructions = clean)
     }
 
@@ -242,7 +245,14 @@ class FreefallSettings(
             shareNotificationSummary = access.getBoolean(KEY_NOTIFICATION_SUMMARY, false),
             ttsMode = tts,
             assistantRetriggerInterrupt = prefs.getBoolean(KEY_ASSISTANT_RETRIGGER_INTERRUPT, true),
-            customInstructions = prefs.getString(KEY_CUSTOM_INSTRUCTIONS, "").orEmpty(),
+            customInstructions =
+                access.getString(KEY_CUSTOM_INSTRUCTIONS, null)
+                    ?: prefs.getString(KEY_CUSTOM_INSTRUCTIONS, "").orEmpty().also { legacy ->
+                        if (legacy.isNotEmpty()) {
+                            access.edit { putString(KEY_CUSTOM_INSTRUCTIONS, legacy) }
+                            prefs.edit { remove(KEY_CUSTOM_INSTRUCTIONS) }
+                        }
+                    },
             portalPort = prefs.getInt(KEY_PORTAL_PORT, 8080).coerceIn(1, 65535),
             hasPortalToken = !portalToken().isNullOrBlank(),
             floatingPill = prefs.getBoolean(KEY_FLOATING_PILL, true),

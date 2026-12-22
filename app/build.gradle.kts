@@ -30,8 +30,8 @@ require(configuredSigningValues.isEmpty() || configuredSigningValues.size == rel
     "Release signing is partially configured; provide every ANDROID_KEYSTORE_* and ANDROID_KEY_* value."
 }
 
-// Keep release minification off because WebRTC's JNI_OnLoad aborts under R8 minification.
-val minifyRelease = (providers.gradleProperty("freefall.minifyRelease").orNull ?: "false").toBoolean()
+// R8 minification is enabled by default for release builds (pass -Ptzanhan.minifyRelease=false to disable).
+val minifyRelease = (providers.gradleProperty("tzanhan.minifyRelease").orNull ?: "true").toBoolean()
 
 android {
     namespace = "io.github.colonelpanic8.freefall"
@@ -46,6 +46,9 @@ android {
         targetSdk = 37
         versionCode = providers.environmentVariable("TZANHAN_VERSION_CODE").orNull?.toInt() ?: 1
         versionName = providers.environmentVariable("TZANHAN_VERSION_NAME").orNull ?: "1.0.0"
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
     }
 
     if (configuredSigningValues.isNotEmpty()) {
@@ -65,8 +68,8 @@ android {
         release {
             isMinifyEnabled = minifyRelease
             isShrinkResources = minifyRelease
-            ndk {
-                abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            vcsInfo {
+                include = false
             }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -82,10 +85,15 @@ android {
         localeFilters += listOf("en", "he", "iw")
     }
 
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+
     buildFeatures {
         aidl = true
         compose = true
-        buildConfig = false
+        buildConfig = true
     }
 
     compileOptions {
@@ -107,10 +115,12 @@ android {
         resources.excludes +=
             setOf(
                 "/META-INF/{AL2.0,LGPL2.1}",
+                "/META-INF/**/LICENSE.txt",
                 "/META-INF/DEPENDENCIES",
                 "/META-INF/*.version",
                 "/about.html",
                 "/DebugProbesKt.bin",
+                "/kotlin/*.kotlin_builtins",
                 "/kotlin/**/*.kotlin_builtins",
             )
     }

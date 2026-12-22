@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -65,8 +66,11 @@ class FreefallNotificationListener : NotificationListenerService() {
         super.onDestroy()
     }
 
+    private var firstPendingDebounceAtMs = 0L
+
     private fun clearListener() {
         mainHandler.removeCallbacks(refreshRunnable)
+        firstPendingDebounceAtMs = 0L
         if (activeListener !== this) return
         activeListener = null
         mutableNotifications.value = emptyList()
@@ -81,12 +85,26 @@ class FreefallNotificationListener : NotificationListenerService() {
     }
 
     private fun scheduleRefresh() {
+        val now = SystemClock.elapsedRealtime()
+        val delayMs =
+            if (firstPendingDebounceAtMs == 0L) {
+                firstPendingDebounceAtMs = now
+                REFRESH_DEBOUNCE_MS
+            } else {
+                val remaining = MAX_DEBOUNCE_DELAY_MS - (now - firstPendingDebounceAtMs)
+                if (remaining <= 0L) 0L else minOf(REFRESH_DEBOUNCE_MS, remaining)
+            }
         mainHandler.removeCallbacks(refreshRunnable)
-        mainHandler.postDelayed(refreshRunnable, REFRESH_DEBOUNCE_MS)
+        if (delayMs == 0L) {
+            mainHandler.post(refreshRunnable)
+        } else {
+            mainHandler.postDelayed(refreshRunnable, delayMs)
+        }
     }
 
     private fun refreshFromSystem() {
         mainHandler.removeCallbacks(refreshRunnable)
+        firstPendingDebounceAtMs = 0L
         if (activeListener !== this) return
         val raw = runCatching { activeNotifications }.getOrNull()
         if (raw == null || !isPermissionGranted(this)) {
@@ -145,6 +163,7 @@ class FreefallNotificationListener : NotificationListenerService() {
         private const val MAX_SNAPSHOT_ITEMS = 25
         private const val MAX_PROMPT_TEXT_CHARS = 140
         private const val REFRESH_DEBOUNCE_MS = 100L
+        private const val MAX_DEBOUNCE_DELAY_MS = 500L
         private val WHITESPACE_REGEX = Regex("\\s+")
 
         @Volatile

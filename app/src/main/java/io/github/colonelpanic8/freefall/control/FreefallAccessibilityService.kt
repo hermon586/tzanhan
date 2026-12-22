@@ -48,31 +48,61 @@ internal object AccessibilityTextLogic {
         clear: Boolean,
         selectionStart: Int = -1,
         selectionEnd: Int = -1,
-    ): String {
-        if (clear || existing.isEmpty()) return incoming
-        if (incoming.isEmpty()) return existing
+    ): String = mergeTextWithCursor(existing, incoming, clear, selectionStart, selectionEnd).first
+
+    fun mergeTextWithCursor(
+        existing: String,
+        incoming: String,
+        clear: Boolean,
+        selectionStart: Int = -1,
+        selectionEnd: Int = -1,
+    ): Pair<String, Int> {
+        if (clear || existing.isEmpty()) return incoming to incoming.length
+        if (incoming.isEmpty()) return existing to existing.length
         if (selectionStart in 0..existing.length && selectionEnd in selectionStart..existing.length) {
-            return existing.substring(0, selectionStart) + incoming + existing.substring(selectionEnd)
+            val merged = existing.substring(0, selectionStart) + incoming + existing.substring(selectionEnd)
+            return merged to (selectionStart + incoming.length)
         }
-        return existing + incoming
+        val merged = existing + incoming
+        return merged to merged.length
     }
 
     fun backspaceText(
         existing: String,
         selectionStart: Int = -1,
         selectionEnd: Int = -1,
-    ): String {
-        if (existing.isEmpty()) return ""
+    ): String = backspaceTextWithCursor(existing, selectionStart, selectionEnd).first
+
+    fun backspaceTextWithCursor(
+        existing: String,
+        selectionStart: Int = -1,
+        selectionEnd: Int = -1,
+    ): Pair<String, Int> {
+        if (existing.isEmpty()) return "" to 0
         if (selectionStart in 0..existing.length && selectionEnd in selectionStart..existing.length) {
             return if (selectionEnd > selectionStart) {
-                existing.substring(0, selectionStart) + existing.substring(selectionEnd)
+                (existing.substring(0, selectionStart) + existing.substring(selectionEnd)) to selectionStart
             } else if (selectionStart > 0) {
-                existing.substring(0, selectionStart - 1) + existing.substring(selectionStart)
+                val prev = previousCodePointIndex(existing, selectionStart)
+                (existing.substring(0, prev) + existing.substring(selectionStart)) to prev
             } else {
-                existing
+                existing to 0
             }
         }
-        return existing.dropLast(1)
+        val prev = previousCodePointIndex(existing, existing.length)
+        return existing.substring(0, prev) to prev
+    }
+
+    private fun previousCodePointIndex(
+        text: String,
+        index: Int,
+    ): Int {
+        if (index <= 0) return 0
+        return if (index >= 2 && Character.isLowSurrogate(text[index - 1]) && Character.isHighSurrogate(text[index - 2])) {
+            index - 2
+        } else {
+            index - 1
+        }
     }
 }
 
@@ -313,27 +343,47 @@ class FreefallAccessibilityService : AccessibilityService() {
         durationMs: Long,
     ): Boolean =
         withContext(Dispatchers.Main.immediate) {
-            withTimeoutOrNull(durationMs + GESTURE_TIMEOUT_PADDING_MS) {
-                suspendCancellableCoroutine { continuation ->
-                    val accepted =
-                        dispatchGesture(
-                            gesture,
-                            object : GestureResultCallback() {
-                                override fun onCompleted(gestureDescription: GestureDescription?) {
-                                    if (continuation.isActive) continuation.resume(true)
-                                }
+            var acceptedBySystem = false
+            val completed =
+                withTimeoutOrNull(durationMs + GESTURE_TIMEOUT_PADDING_MS) {
+                    suspendCancellableCoroutine { continuation ->
+                        val accepted =
+                            dispatchGesture(
+                                gesture,
+                                object : GestureResultCallback() {
+                                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                                        if (continuation.isActive) continuation.resume(true)
+                                    }
 
-                                override fun onCancelled(gestureDescription: GestureDescription?) {
-                                    if (continuation.isActive) continuation.resume(false)
-                                }
-                            },
-                            null,
-                        )
-                    if (!accepted && continuation.isActive) {
-                        continuation.resume(false)
+                                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                                        if (continuation.isActive) continuation.resume(false)
+                                    }
+                                },
+                                null,
+                            )
+                        acceptedBySystem = accepted
+                        if (!accepted && continuation.isActive) {
+                            continuation.resume(false)
+                        }
                     }
                 }
-            } ?: false
+            when {
+                completed == true -> {
+                    true
+                }
+
+                acceptedBySystem -> {
+                    throw PortalCommandFailure(
+                        "המחווה בוטלה או חרגה מזמן ההמתנה לאחר שכבר החלה.",
+                        dispatched = true,
+                        recoverable = false,
+                    )
+                }
+
+                else -> {
+                    false
+                }
+            }
         }
 
     private fun handleKeyCode(keyCode: Int): Boolean =
@@ -357,6 +407,8 @@ class FreefallAccessibilityService : AccessibilityService() {
                         node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
                     ) {
                         true
+                    } else if (node.isPassword) {
+                        false
                     } else {
                         handleTextInputOnNode(node, "\n", clear = false)
                     }
@@ -368,14 +420,20 @@ class FreefallAccessibilityService : AccessibilityService() {
             KeyEvent.KEYCODE_DEL -> {
                 val node = findFocusedEditableNode() ?: return false
                 try {
+                    if (node.isPassword) return false
                     val existing = currentNodeText(node)
-                    val updated =
-                        AccessibilityTextLogic.backspaceText(
+                    val (updated, cursorPos) =
+                        AccessibilityTextLogic.backspaceTextWithCursor(
                             existing = existing,
                             selectionStart = node.textSelectionStart,
                             selectionEnd = node.textSelectionEnd,
                         )
-                    setNodeText(node, updated)
+                    if (setNodeText(node, updated)) {
+                        moveCursorTo(node, cursorPos)
+                        true
+                    } else {
+                        false
+                    }
                 } finally {
                     recycleNode(node)
                 }
@@ -403,9 +461,13 @@ class FreefallAccessibilityService : AccessibilityService() {
         text: String,
         clear: Boolean,
     ): Boolean {
+        if (node.isPassword) {
+            // Avoid replacing/pasting sensitive password fields via accessibility or clipboard.
+            return false
+        }
         val existing = currentNodeText(node)
-        val updated =
-            AccessibilityTextLogic.mergeText(
+        val (updated, cursorPos) =
+            AccessibilityTextLogic.mergeTextWithCursor(
                 existing = existing,
                 incoming = text,
                 clear = clear,
@@ -413,7 +475,7 @@ class FreefallAccessibilityService : AccessibilityService() {
                 selectionEnd = node.textSelectionEnd,
             )
         if (setNodeText(node, updated)) {
-            moveCursorToEnd(node, updated.length)
+            moveCursorTo(node, cursorPos)
             return true
         }
         return pasteViaClipboard(node, text, clear, existing.length)
@@ -435,14 +497,14 @@ class FreefallAccessibilityService : AccessibilityService() {
         return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
-    private fun moveCursorToEnd(
+    private fun moveCursorTo(
         node: AccessibilityNodeInfo,
-        length: Int,
+        offset: Int,
     ) {
         val args =
             Bundle().apply {
-                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, length)
-                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, length)
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, offset)
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, offset)
             }
         node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)
     }
@@ -462,54 +524,47 @@ class FreefallAccessibilityService : AccessibilityService() {
                 }
             node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selectAll)
         }
-        clipboard.setPrimaryClip(ClipData.newPlainText("freefall", text))
+        clipboard.setPrimaryClip(ClipData.newPlainText("tzanhan", text))
         return node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
     }
 
     private fun findFocusedEditableNode(): AccessibilityNodeInfo? {
-        findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let { focused ->
-            if (focused.isEditable) return focused
-            recycleNode(focused)
+        // Scope strictly to rootInActiveWindow so split-screen / other interactive windows are never targeted.
+        val root = rootInActiveWindow ?: return null
+        val activeWindowId = root.windowId
+        root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let { focused ->
+            if (focused.windowId == activeWindowId && focused.isEditable && focused.isFocused && focused.isVisibleToUser) {
+                if (focused !== root) recycleNode(root)
+                return focused
+            }
+            if (focused !== root) recycleNode(focused)
         }
-        var activeWindowId = -1
-        rootInActiveWindow?.let { root ->
-            activeWindowId = root.windowId
-            findEditableInTree(root)?.let { return it }
-        }
-        val windowList = windows ?: return null
-        for (window in windowList) {
-            if (activeWindowId != -1 && window.id == activeWindowId) continue
-            val root = window.root ?: continue
-            findEditableInTree(root)?.let { return it }
-        }
-        return null
+        return findFocusedEditableInActiveWindow(root)
     }
 
-    private fun findEditableInTree(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+    private fun findFocusedEditableInActiveWindow(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
-        var fallbackEditable: AccessibilityNodeInfo? = null
-        var visited = 0
-        while (queue.isNotEmpty() && visited < MAX_NODE_SCAN) {
-            val current = queue.removeFirst()
-            visited++
-            if (current.isEditable && current.isVisibleToUser) {
-                if (current.isFocused) {
-                    recycleNode(fallbackEditable)
-                    while (queue.isNotEmpty()) recycleNode(queue.removeFirst())
+        var fetched = 1
+        try {
+            while (queue.isNotEmpty()) {
+                val current = queue.removeFirst()
+                if (current.isEditable && current.isFocused && current.isVisibleToUser) {
                     return current
                 }
-                if (fallbackEditable == null) fallbackEditable = current
-            }
-            for (i in 0 until current.childCount) {
-                current.getChild(i)?.let(queue::addLast)
-            }
-            if (current !== fallbackEditable) {
+                val children = current.childCount
+                for (i in 0 until children) {
+                    if (fetched >= MAX_NODE_SCAN) break
+                    val child = current.getChild(i) ?: continue
+                    fetched++
+                    queue.addLast(child)
+                }
                 recycleNode(current)
             }
+        } finally {
+            while (queue.isNotEmpty()) recycleNode(queue.removeFirst())
         }
-        while (queue.isNotEmpty()) recycleNode(queue.removeFirst())
-        return fallbackEditable
+        return null
     }
 
     private fun recycleNode(node: AccessibilityNodeInfo?) {

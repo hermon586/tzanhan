@@ -27,6 +27,7 @@ import android.view.MotionEvent
 import android.view.Surface
 import androidx.annotation.RequiresApi
 import androidx.core.graphics.createBitmap
+import io.github.colonelpanic8.freefall.BuildConfig
 import kotlinx.serialization.json.JsonObject
 import java.io.File
 import java.lang.reflect.InvocationTargetException
@@ -393,8 +394,6 @@ internal class ShizukuVirtualDisplay private constructor(
     companion object {
         private const val TAG = "FreefallVirtualDisplay"
         private const val SHELL_PACKAGE = "com.android.shell"
-        private const val FREEFALL_RELEASE_PACKAGE = "io.github.colonelpanic8.freefall"
-        private const val FREEFALL_DEBUG_PACKAGE = "io.github.colonelpanic8.freefall.debug"
         private const val APPS_ACTIVITY = "io.github.colonelpanic8.freefall.control.VirtualAppsActivity"
         private const val NOTIFICATIONS_ACTIVITY = "io.github.colonelpanic8.freefall.notifications.VirtualNotificationsActivity"
         private const val INJECT_MODE_WAIT_FOR_RESULT = 1
@@ -521,16 +520,7 @@ internal class ShizukuVirtualDisplay private constructor(
             displayId: Int,
             activity: String,
         ): Boolean {
-            val loaderDesc =
-                ShizukuVirtualDisplay::class.java.classLoader
-                    ?.toString()
-                    .orEmpty()
-            val pkg =
-                if (loaderDesc.contains(FREEFALL_DEBUG_PACKAGE)) {
-                    FREEFALL_DEBUG_PACKAGE
-                } else {
-                    FREEFALL_RELEASE_PACKAGE
-                }
+            val pkg = BuildConfig.APPLICATION_ID
             return runCatching {
                 val process =
                     ProcessBuilder(
