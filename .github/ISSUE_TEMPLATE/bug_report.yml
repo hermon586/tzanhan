@@ -1,0 +1,63 @@
+name: דיווח על תקלה
+description: משהו בצנחן אינו עובד כצפוי
+title: "[תקלה] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        תודה על הדיווח! לפני השליחה בדקו את [פתרון התקלות](https://github.com/hermon586/tzanhan/blob/main/SETUP.md#faq).
+        הטופס פומבי. השמיטו קודים, אסימונים, פרטי חשבון, התראות והקלטות.
+        חשד לפגיעות אבטחה יש לדווח [באופן פרטי](https://github.com/hermon586/tzanhan/security/policy).
+  - type: input
+    id: version
+    attributes:
+      label: גרסת צנחן
+      description: מופיעה בהגדרות תחת אודות וקרדיטים
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: דגם המכשיר וגרסת Android
+      description: ללא מספר סידורי או מזהה מכשיר
+      placeholder: "Pixel 8, Android 15"
+    validations:
+      required: true
+  - type: dropdown
+    id: route
+    attributes:
+      label: מסלול השליטה בעת התקלה
+      options:
+        - נגישות מובנית
+        - Shizuku במסך הראשי
+        - Shizuku במסך ברקע
+        - Portal
+        - טרם הוגדר או לא ידוע
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: איך אפשר לשחזר את התקלה?
+      description: ציינו איך הפעלתם את צנחן, מה עשיתם ובאיזה שלב הופיעה התקלה. השתמשו בנתוני דמה.
+      placeholder: |
+        1. פתחתי את צנחן
+        2. בחרתי...
+        3. ביקשתי...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: מה ציפיתם שיקרה?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: מה קרה בפועל?
+      description: אפשר לצרף נוסח הודעת שגיאה אחרי הסרת מידע אישי. אין לצרף יומנים גולמיים.
+    validations:
+      required: true

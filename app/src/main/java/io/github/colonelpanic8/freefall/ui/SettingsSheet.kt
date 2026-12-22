@@ -60,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -67,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import io.github.colonelpanic8.freefall.BuildConfig
 import io.github.colonelpanic8.freefall.auth.ChatGptAccount
 import io.github.colonelpanic8.freefall.control.ScreenControlStatus
 import io.github.colonelpanic8.freefall.control.ScreenRouteStatus
@@ -479,9 +481,12 @@ internal fun SettingsSheet(
                 buildList {
                     if (defaultAssistant) add("עוזר ברירת מחדל")
                     if (virtualDisplayAvailable && settings.assistantHandsFree) add("מסך ברקע ללא ידיים")
-                    if (virtualDisplayAvailable &&
-                        settings.allowLockedAssistant &&
-                        (settings.assistantHandsFree || settings.virtualDisplay)
+                    if (settings.canUseLockedAssistant(
+                            defaultAssistant = defaultAssistant,
+                            signedIn = account != null,
+                            microphoneGranted = microphoneGranted,
+                            virtualDisplayAvailable = virtualDisplayAvailable,
+                        )
                     ) {
                         add("פועל גם כשנעול")
                     }
@@ -661,11 +666,16 @@ internal fun SettingsSheet(
             SectionLabel("אודות וקרדיטים")
             SurfaceGroup {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("צנחן (Tzanhan)", style = MaterialTheme.typography.titleMedium)
+                    Text("צנחן (Tzanhan) v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
+                    ProjectLink("יוצר ומתחזק: נאור חרמון (@hermon586)", "https://github.com/hermon586/tzanhan")
                     Text(
                         "מבוסס על פרויקט הקוד הפתוח Freefall מאת Ivan Malison, תחת רישיון MIT.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    ProjectLink(
+                        "פרויקט Freefall ב־GitHub",
+                        "https://github.com/colonelpanic8/freefall",
                     )
                 }
             }
@@ -673,6 +683,31 @@ internal fun SettingsSheet(
         }
     }
 }
+
+@Composable
+private fun ProjectLink(
+    label: String,
+    url: String,
+) {
+    val uriHandler = LocalUriHandler.current
+    val context = LocalContext.current
+    TextButton(
+        onClick = {
+            runCatching { uriHandler.openUri(url) }.onFailure {
+                Toast.makeText(context, "לא ניתן לפתוח את הקישור בדפדפן.", Toast.LENGTH_SHORT).show()
+            }
+        },
+    ) { Text(label) }
+}
+
+internal fun SettingsSnapshot.canUseLockedAssistant(
+    defaultAssistant: Boolean,
+    signedIn: Boolean,
+    microphoneGranted: Boolean,
+    virtualDisplayAvailable: Boolean,
+): Boolean =
+    defaultAssistant && signedIn && microphoneGranted && allowLockedAssistant &&
+        virtualDisplayAvailable && (assistantHandsFree || (virtualDisplay && liveMic))
 
 internal fun ScreenControlStatus.isShizukuInstalled(shizukuSupported: Boolean): Boolean =
     shizukuSupported &&

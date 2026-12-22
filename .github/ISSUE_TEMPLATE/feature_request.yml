@@ -1,0 +1,33 @@
+name: הצעת שיפור
+description: רעיון ליכולת חדשה או לשיפור השימוש בצנחן
+title: "[הצעה] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        נשמח לשמוע איך צנחן יכול לעזור לכם. חפשו הצעה דומה לפני פתיחת דיווח חדש.
+        הטופס פומבי. השתמשו בדוגמאות בדויות ללא פרטי חשבון, אנשי קשר או מידע אישי.
+  - type: textarea
+    id: need
+    attributes:
+      label: מה ניסיתם לעשות?
+      description: תארו תרחיש שימוש ומה חסר היום.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: איך הייתם רוצים שצנחן יתנהג?
+      description: אפשר לתת דוגמה לבקשה בעברית ולתוצאה הרצויה.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: באילו דרכים אחרות ניסיתם לפתור את הבעיה?
+  - type: textarea
+    id: privacy
+    attributes:
+      label: האם ההצעה דורשת הרשאה חדשה או חשיפה של מידע?
+      description: אם כן, מה המשתמשים צריכים לדעת ולבחור לפני ההפעלה?

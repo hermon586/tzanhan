@@ -7,6 +7,7 @@ import io.github.colonelpanic8.freefall.control.AccessibilityTextLogic
 import io.github.colonelpanic8.freefall.skydive.FrameDiff
 import io.github.colonelpanic8.freefall.ui.OnboardingLogic
 import io.github.colonelpanic8.freefall.ui.OnboardingStep
+import io.github.colonelpanic8.freefall.ui.canUseLockedAssistant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -234,42 +235,57 @@ class TzanhanRegressionTest {
     }
 
     @Test
+    fun lockedAssistantRequiresReadyBackgroundModeAndAnEffectiveLiveMic() {
+        val settings = SettingsSnapshot(allowLockedAssistant = true, virtualDisplay = true)
+
+        fun SettingsSnapshot.ready(
+            defaultAssistant: Boolean = true,
+            signedIn: Boolean = true,
+            microphoneGranted: Boolean = true,
+            virtualDisplayAvailable: Boolean = true,
+        ) = canUseLockedAssistant(defaultAssistant, signedIn, microphoneGranted, virtualDisplayAvailable)
+
+        assertTrue(settings.ready())
+        assertFalse(settings.ready(defaultAssistant = false))
+        assertFalse(settings.ready(signedIn = false))
+        assertFalse(settings.ready(microphoneGranted = false))
+        assertFalse(settings.ready(virtualDisplayAvailable = false))
+        assertFalse(settings.copy(allowLockedAssistant = false).ready())
+        assertFalse(settings.copy(virtualDisplay = false).ready())
+        assertFalse(settings.copy(liveMic = false).ready())
+        // The hands-free launch profile forces the microphone on.
+        assertTrue(settings.copy(virtualDisplay = false, liveMic = false, assistantHandsFree = true).ready())
+    }
+
+    @Test
     fun settingsInitialDefaultsPersistAcrossFreshLaunchesAndDetectLegacyUpgrade() {
-        // Fresh install writes explicit false defaults for both flags on first load.
-        assertEquals(
-            false to false,
-            FreefallSettings.resolveInitialDefaults(
-                existingKeys = emptySet(),
-                missingHandsFree = true,
-                missingOnboarding = true,
-            ),
-        )
-        // Second launch after fresh install (even if live_mic or onboarding_done was later written): no migration overwrite.
-        assertEquals(
-            null to null,
-            FreefallSettings.resolveInitialDefaults(
-                existingKeys = setOf("live_mic", "assistant_hands_free", "onboarding_done"),
-                missingHandsFree = false,
-                missingOnboarding = false,
-            ),
-        )
-        // Legacy upgrade from earlier build (prefs non-empty, onboarding_done missing): preserve handsFree=true and skip onboarding.
-        assertEquals(
-            true to true,
-            FreefallSettings.resolveInitialDefaults(
-                existingKeys = setOf("live_mic", "effort"),
-                missingHandsFree = true,
-                missingOnboarding = true,
-            ),
-        )
-        // Legacy upgrade where user explicitly saved assistant_hands_free earlier: don't overwrite handsFree, skip onboarding.
-        assertEquals(
-            null to true,
-            FreefallSettings.resolveInitialDefaults(
-                existingKeys = setOf("live_mic", "assistant_hands_free"),
-                missingHandsFree = false,
-                missingOnboarding = true,
-            ),
-        )
+        val access = InMemoryPreferences()
+
+        fun load(prefs: InMemoryPreferences) = FreefallSettings.load(prefs, access, hasPortalToken = false)
+
+        val fresh = InMemoryPreferences()
+        val first = load(fresh)
+        assertFalse(first.assistantHandsFree)
+        assertFalse(first.onboardingDone)
+        assertEquals(false, fresh.all["assistant_hands_free"])
+        assertEquals(false, fresh.all["onboarding_done"])
+        fresh.edit().putBoolean("live_mic", false).apply()
+        assertEquals(first.copy(liveMic = false), load(fresh))
+
+        val legacy = InMemoryPreferences()
+        legacy.edit().putBoolean("live_mic", false).apply()
+        val upgraded = load(legacy)
+        assertTrue(upgraded.assistantHandsFree)
+        assertTrue(upgraded.onboardingDone)
+        assertEquals(true, legacy.all["assistant_hands_free"])
+        assertEquals(true, legacy.all["onboarding_done"])
+        assertEquals(upgraded, load(legacy))
+
+        val explicit = InMemoryPreferences()
+        explicit.edit().putBoolean("assistant_hands_free", false).apply()
+        assertFalse(load(explicit).assistantHandsFree)
+        assertEquals(false, explicit.all["assistant_hands_free"])
+        assertEquals(true, explicit.all["onboarding_done"])
+        assertTrue(load(explicit).onboardingDone)
     }
 }

@@ -1,6 +1,7 @@
 package io.github.colonelpanic8.freefall.data
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.core.content.edit
 import io.github.colonelpanic8.freefall.auth.SecretStore
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -58,7 +59,7 @@ class FreefallSettings(
     @Volatile private var portalTokenLoaded = false
 
     @Volatile private var cachedPortalToken: String? = null
-    private val mutable = MutableStateFlow(load())
+    private val mutable = MutableStateFlow(load(prefs, access, hasPortalToken = !portalToken().isNullOrBlank()))
     val state: StateFlow<SettingsSnapshot> = mutable.asStateFlow()
 
     val current: SettingsSnapshot get() = mutable.value
@@ -223,71 +224,75 @@ class FreefallSettings(
         }
     }
 
-    private fun load(): SettingsSnapshot {
-        val backends =
-            normalizeBackends(
-                prefs
-                    .getString(KEY_BACKENDS, DEFAULT_BACKENDS.joinToString(","))
-                    .orEmpty()
-                    .split(',')
-                    .map(String::trim),
-            )
-        val effort = prefs.getString(KEY_EFFORT, "low").orEmpty().takeIf { it in EFFORTS } ?: "low"
-        val rest =
-            runCatching { OverlayRestMode.valueOf(prefs.getString(KEY_REST_MODE, OverlayRestMode.BEAD.name).orEmpty()) }
-                .getOrDefault(OverlayRestMode.BEAD)
-        val theme =
-            runCatching { ThemeMode.valueOf(prefs.getString(KEY_THEME, ThemeMode.SYSTEM.name).orEmpty()) }
-                .getOrDefault(ThemeMode.SYSTEM)
-        val tts =
-            runCatching { TtsMode.valueOf(prefs.getString(KEY_TTS_MODE, TtsMode.LOCKED.name).orEmpty()) }
-                .getOrDefault(TtsMode.LOCKED)
-        // Persist initial defaults on first load so fresh installs never look like upgrades on subsequent launches.
-        val missingOnboarding = !prefs.contains(KEY_ONBOARDING_DONE)
-        val missingHandsFree = !prefs.contains(KEY_ASSISTANT_HANDS_FREE)
-        val (migratedHandsFree, migratedOnboardingDone) =
-            resolveInitialDefaults(
-                existingKeys = prefs.all.keys,
-                missingHandsFree = missingHandsFree,
-                missingOnboarding = missingOnboarding,
-            )
-        if (migratedHandsFree != null || migratedOnboardingDone != null) {
-            prefs.edit {
-                migratedHandsFree?.let { putBoolean(KEY_ASSISTANT_HANDS_FREE, it) }
-                migratedOnboardingDone?.let { putBoolean(KEY_ONBOARDING_DONE, it) }
-            }
-        }
-        return SettingsSnapshot(
-            liveMic = prefs.getBoolean(KEY_LIVE_MIC, true),
-            effort = effort,
-            backends = backends,
-            virtualDisplay = prefs.getBoolean(KEY_VIRTUAL_DISPLAY, false),
-            assistantHandsFree = prefs.getBoolean(KEY_ASSISTANT_HANDS_FREE, migratedHandsFree ?: false),
-            allowLockedAssistant = access.getBoolean(KEY_LOCKED_ASSISTANT, false),
-            shareNotificationSummary = access.getBoolean(KEY_NOTIFICATION_SUMMARY, false),
-            ttsMode = tts,
-            assistantRetriggerInterrupt = prefs.getBoolean(KEY_ASSISTANT_RETRIGGER_INTERRUPT, true),
-            customInstructions =
-                access.getString(KEY_CUSTOM_INSTRUCTIONS, null)
-                    ?: prefs.getString(KEY_CUSTOM_INSTRUCTIONS, "").orEmpty().also { legacy ->
-                        if (legacy.isNotEmpty()) {
-                            access.edit { putString(KEY_CUSTOM_INSTRUCTIONS, legacy) }
-                            prefs.edit { remove(KEY_CUSTOM_INSTRUCTIONS) }
-                        }
-                    },
-            portalPort = prefs.getInt(KEY_PORTAL_PORT, 8080).coerceIn(1, 65535),
-            hasPortalToken = !portalToken().isNullOrBlank(),
-            floatingPill = prefs.getBoolean(KEY_FLOATING_PILL, true),
-            restMode = rest,
-            tapFeedback = prefs.getBoolean(KEY_TAP_FEEDBACK, true),
-            showInk = prefs.getBoolean(KEY_SHOW_INK, true),
-            clearOnStop = prefs.getBoolean(KEY_CLEAR_ON_STOP, true),
-            themeMode = theme,
-            onboardingDone = prefs.getBoolean(KEY_ONBOARDING_DONE, migratedOnboardingDone ?: false),
-        )
-    }
-
     companion object {
+        internal fun load(
+            prefs: SharedPreferences,
+            access: SharedPreferences,
+            hasPortalToken: Boolean,
+        ): SettingsSnapshot {
+            val backends =
+                normalizeBackends(
+                    prefs
+                        .getString(KEY_BACKENDS, DEFAULT_BACKENDS.joinToString(","))
+                        .orEmpty()
+                        .split(',')
+                        .map(String::trim),
+                )
+            val effort = prefs.getString(KEY_EFFORT, "low").orEmpty().takeIf { it in EFFORTS } ?: "low"
+            val rest =
+                runCatching { OverlayRestMode.valueOf(prefs.getString(KEY_REST_MODE, OverlayRestMode.BEAD.name).orEmpty()) }
+                    .getOrDefault(OverlayRestMode.BEAD)
+            val theme =
+                runCatching { ThemeMode.valueOf(prefs.getString(KEY_THEME, ThemeMode.SYSTEM.name).orEmpty()) }
+                    .getOrDefault(ThemeMode.SYSTEM)
+            val tts =
+                runCatching { TtsMode.valueOf(prefs.getString(KEY_TTS_MODE, TtsMode.LOCKED.name).orEmpty()) }
+                    .getOrDefault(TtsMode.LOCKED)
+            // Persist initial defaults on first load so fresh installs never look like upgrades on subsequent launches.
+            val missingOnboarding = !prefs.contains(KEY_ONBOARDING_DONE)
+            val missingHandsFree = !prefs.contains(KEY_ASSISTANT_HANDS_FREE)
+            val (migratedHandsFree, migratedOnboardingDone) =
+                resolveInitialDefaults(
+                    existingKeys = prefs.all.keys,
+                    missingHandsFree = missingHandsFree,
+                    missingOnboarding = missingOnboarding,
+                )
+            if (migratedHandsFree != null || migratedOnboardingDone != null) {
+                prefs.edit {
+                    migratedHandsFree?.let { putBoolean(KEY_ASSISTANT_HANDS_FREE, it) }
+                    migratedOnboardingDone?.let { putBoolean(KEY_ONBOARDING_DONE, it) }
+                }
+            }
+            return SettingsSnapshot(
+                liveMic = prefs.getBoolean(KEY_LIVE_MIC, true),
+                effort = effort,
+                backends = backends,
+                virtualDisplay = prefs.getBoolean(KEY_VIRTUAL_DISPLAY, false),
+                assistantHandsFree = prefs.getBoolean(KEY_ASSISTANT_HANDS_FREE, migratedHandsFree ?: false),
+                allowLockedAssistant = access.getBoolean(KEY_LOCKED_ASSISTANT, false),
+                shareNotificationSummary = access.getBoolean(KEY_NOTIFICATION_SUMMARY, false),
+                ttsMode = tts,
+                assistantRetriggerInterrupt = prefs.getBoolean(KEY_ASSISTANT_RETRIGGER_INTERRUPT, true),
+                customInstructions =
+                    access.getString(KEY_CUSTOM_INSTRUCTIONS, null)
+                        ?: prefs.getString(KEY_CUSTOM_INSTRUCTIONS, "").orEmpty().also { legacy ->
+                            if (legacy.isNotEmpty()) {
+                                access.edit { putString(KEY_CUSTOM_INSTRUCTIONS, legacy) }
+                                prefs.edit { remove(KEY_CUSTOM_INSTRUCTIONS) }
+                            }
+                        },
+                portalPort = prefs.getInt(KEY_PORTAL_PORT, 8080).coerceIn(1, 65535),
+                hasPortalToken = hasPortalToken,
+                floatingPill = prefs.getBoolean(KEY_FLOATING_PILL, true),
+                restMode = rest,
+                tapFeedback = prefs.getBoolean(KEY_TAP_FEEDBACK, true),
+                showInk = prefs.getBoolean(KEY_SHOW_INK, true),
+                clearOnStop = prefs.getBoolean(KEY_CLEAR_ON_STOP, true),
+                themeMode = theme,
+                onboardingDone = prefs.getBoolean(KEY_ONBOARDING_DONE, migratedOnboardingDone ?: false),
+            )
+        }
+
         val EFFORTS = listOf("none", "xlow", "low", "medium", "high")
         val DEFAULT_BACKENDS = listOf("shizuku", "accessibility", "portal")
         private val ALLOWED_BACKENDS = DEFAULT_BACKENDS.toSet()

@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: דיווח פרטי על פגיעות אבטחה
+    url: https://github.com/hermon586/tzanhan/security/policy
+    about: קראו כיצד לפנות למתחזק בלי לחשוף מידע רגיש בפומבי.
+  - name: התקנה ופתרון תקלות
+    url: https://github.com/hermon586/tzanhan/blob/main/SETUP.md#faq
+    about: עזרה בנגישות, Shizuku, הרשאות, כפתור הצד והקראה בעברית.
+  - name: מדריך שימוש
+    url: https://github.com/hermon586/tzanhan/blob/main/docs/USAGE.md
+    about: דוגמאות לפקודות, מעבר מסך, קיצורים וניהול זיכרון.
