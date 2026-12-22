@@ -59,18 +59,20 @@ internal object OnboardingLogic {
     fun shouldShow(
         onboardingDone: Boolean,
         sessionActive: Boolean,
-    ): Boolean = !onboardingDone && !sessionActive
+        alreadyReady: Boolean = false,
+    ): Boolean = !onboardingDone && !sessionActive && !alreadyReady
 
     fun currentStep(
         signedIn: Boolean,
         microphoneGranted: Boolean,
         skippedMicrophone: Boolean,
         screenControlReady: Boolean,
+        skippedScreenControl: Boolean = false,
     ): OnboardingStep =
         when {
             !signedIn -> OnboardingStep.SIGN_IN
             !microphoneGranted && !skippedMicrophone -> OnboardingStep.PERMISSIONS
-            !screenControlReady -> OnboardingStep.SCREEN_CONTROL
+            !screenControlReady && !skippedScreenControl -> OnboardingStep.SCREEN_CONTROL
             else -> OnboardingStep.EXTRAS
         }
 }
@@ -90,9 +92,11 @@ internal fun OnboardingScreen(
     onStartSignIn: () -> Unit,
     onCancelSignIn: () -> Unit,
     onRequestCorePermissions: () -> Unit,
+    onSkipMicrophone: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onRequestShizuku: () -> Unit,
     onOpenShizuku: () -> Unit,
+    onOpenAdvancedSettings: () -> Unit,
     onRequestShortcutPermissions: () -> Unit,
     onComplete: () -> Unit,
 ) {
@@ -100,6 +104,8 @@ internal fun OnboardingScreen(
     val colors = MaterialTheme.colorScheme
     val extra = LocalFreefallColors.current
     var skippedMic by rememberSaveable { mutableStateOf(false) }
+    var skippedScreenControl by rememberSaveable { mutableStateOf(false) }
+    var askedCorePermissions by rememberSaveable { mutableStateOf(false) }
     var showRestrictedGuide by rememberSaveable { mutableStateOf(false) }
 
     val step =
@@ -108,6 +114,7 @@ internal fun OnboardingScreen(
             microphoneGranted = microphoneGranted,
             skippedMicrophone = skippedMic,
             screenControlReady = screenControl.ready,
+            skippedScreenControl = skippedScreenControl,
         )
 
     Scaffold(
@@ -215,14 +222,28 @@ internal fun OnboardingScreen(
                                     subtitle = "לשמירה על חיבור יציב ברקע וכיבוי מהיר מווילון ההתראות.",
                                 )
                                 Button(
-                                    onClick = onRequestCorePermissions,
+                                    onClick = {
+                                        askedCorePermissions = true
+                                        onRequestCorePermissions()
+                                    },
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                                     shape = MaterialTheme.shapes.small,
                                 ) {
                                     Text("אשר מיקרופון והתראות", style = MaterialTheme.typography.labelLarge)
                                 }
+                                if (askedCorePermissions && !microphoneGranted) {
+                                    TextButton(
+                                        onClick = { context.openAppDetailsSettings() },
+                                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                                    ) {
+                                        Text("לא קפץ חלון אישור? פתח פרטי אפליקציה")
+                                    }
+                                }
                                 TextButton(
-                                    onClick = { skippedMic = true },
+                                    onClick = {
+                                        skippedMic = true
+                                        onSkipMicrophone()
+                                    },
                                     modifier = Modifier.align(Alignment.CenterHorizontally),
                                 ) {
                                     Text("אמשיך בלי מיקרופון (הקלדה בלבד)")
@@ -262,6 +283,19 @@ internal fun OnboardingScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.onSurfaceVariant,
                                     )
+                                } else {
+                                    Text(
+                                        text = "באנדרואיד 10 ומטה שליטה במסך פועלת דרך שרת Portal מקומי בהגדרות.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                    Button(
+                                        onClick = onOpenAdvancedSettings,
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                                        shape = MaterialTheme.shapes.small,
+                                    ) {
+                                        Text("הגדר Portal", style = MaterialTheme.typography.labelLarge)
+                                    }
                                 }
 
                                 if (Build.VERSION.SDK_INT >= 33) {
@@ -322,12 +356,33 @@ internal fun OnboardingScreen(
                                         Text("או התחבר דרך Shizuku שכבר מותקן")
                                     }
                                 }
+                                HorizontalDivider(color = colors.outlineVariant)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    if (Build.VERSION.SDK_INT >= 30) {
+                                        TextButton(onClick = onOpenAdvancedSettings) {
+                                            Text("הגדרות מתקדמות")
+                                        }
+                                    }
+                                    TextButton(onClick = { skippedScreenControl = true }) {
+                                        Text("אגדיר אחר כך")
+                                    }
+                                }
                             }
                         }
                     }
 
                     OnboardingStep.EXTRAS -> {
                         val shortcutsReady = contactsGranted && callGranted
+                        val shortcutsSubtitle =
+                            when {
+                                shortcutsReady -> "אנשי קשר וחיוג ישיר מאושרים."
+                                contactsGranted -> "אנשי קשר מאושרים · חסר אישור לחיוג ישיר."
+                                callGranted -> "חיוג ישיר מאושר · חסר אישור לאנשי קשר."
+                                else -> "מאשר אנשי קשר וחיוג ישיר בלחיצה אחת."
+                            }
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
                                 text = "מוכן לדרך!",
@@ -361,7 +416,7 @@ internal fun OnboardingScreen(
                                 HorizontalDivider(color = colors.outlineVariant)
                                 OptionalSetupRow(
                                     title = "קיצורי ווצאפ וחיוג לפי שם",
-                                    subtitle = "מאשר אנשי קשר וחיוג ישיר בלחיצה אחת.",
+                                    subtitle = shortcutsSubtitle,
                                     done = shortcutsReady,
                                     actionLabel = "אשר",
                                     onAction = onRequestShortcutPermissions,

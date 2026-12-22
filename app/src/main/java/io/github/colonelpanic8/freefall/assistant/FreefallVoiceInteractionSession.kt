@@ -193,8 +193,8 @@ internal class AssistantCard(
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 gravity = Gravity.CENTER
-                minHeight = px(40f)
-                setPadding(px(8f), px(6f), px(8f), px(6f))
+                minHeight = px(44f)
+                setPadding(px(6f), px(6f), px(6f), px(6f))
                 background =
                     GradientDrawable().apply {
                         setColor(fill)
@@ -384,7 +384,7 @@ internal class AssistantCard(
             }
         interruptButton?.visibility = if (state.canInterrupt) View.VISIBLE else View.GONE
         muteButton?.visibility = if (state.active) View.VISIBLE else View.GONE
-        muteButton?.text = if (state.micMuted) "בטל השתקה" else "השתק"
+        muteButton?.text = if (state.micMuted) "הפעל קול" else "השתק"
         endButton?.visibility = if (state.active) View.VISIBLE else View.GONE
     }
 

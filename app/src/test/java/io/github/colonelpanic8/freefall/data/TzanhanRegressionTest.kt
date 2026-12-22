@@ -168,10 +168,11 @@ class TzanhanRegressionTest {
     }
 
     @Test
-    fun onboardingLogicAdvancesThroughStepsAndSkipsWhenDoneOrSessionActive() {
-        assertTrue(OnboardingLogic.shouldShow(onboardingDone = false, sessionActive = false))
-        assertFalse(OnboardingLogic.shouldShow(onboardingDone = true, sessionActive = false))
-        assertFalse(OnboardingLogic.shouldShow(onboardingDone = false, sessionActive = true))
+    fun onboardingLogicAdvancesThroughStepsHandlesSkipAndUpgradeAndHandsFreeFalse() {
+        assertTrue(OnboardingLogic.shouldShow(onboardingDone = false, sessionActive = false, alreadyReady = false))
+        assertFalse(OnboardingLogic.shouldShow(onboardingDone = true, sessionActive = false, alreadyReady = false))
+        assertFalse(OnboardingLogic.shouldShow(onboardingDone = false, sessionActive = true, alreadyReady = false))
+        assertFalse(OnboardingLogic.shouldShow(onboardingDone = false, sessionActive = false, alreadyReady = true))
 
         assertEquals(
             OnboardingStep.SIGN_IN,
@@ -204,9 +205,30 @@ class TzanhanRegressionTest {
             OnboardingStep.EXTRAS,
             OnboardingLogic.currentStep(
                 signedIn = true,
+                microphoneGranted = false,
+                skippedMicrophone = true,
+                screenControlReady = false,
+                skippedScreenControl = true,
+            ),
+        )
+        assertEquals(
+            OnboardingStep.EXTRAS,
+            OnboardingLogic.currentStep(
+                signedIn = true,
                 microphoneGranted = true,
                 skippedMicrophone = false,
                 screenControlReady = true,
+            ),
+        )
+        assertEquals(
+            DisplayDecision.Main,
+            DisplaySelectionLogic.forAssistantLaunch(
+                wantsVirtualDefault = false,
+                handsFree = false,
+                virtualDisplaySupported = true,
+                shizukuPresence = ShizukuPresence.READY,
+                mainRouteReady = true,
+                locked = false,
             ),
         )
     }

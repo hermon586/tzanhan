@@ -1369,7 +1369,11 @@ private fun VoiceAssistantSettingsPage(
                         SettingSwitchRow(
                             title = "אפשר שימוש כשהמסך נעול",
                             subtitle =
-                                "כל מי שיפעיל את צנחן יוכל להשתמש באפליקציות המחוברות ולשמוע תשובות בלי לפתוח נעילה.",
+                                if (settings.allowLockedAssistant && !settings.assistantHandsFree && !settings.virtualDisplay) {
+                                    "כדי שיעבוד כשהמסך נעול, הפעל גם 'מסך ברקע ללא ידיים' או 'מסך ברקע כברירת מחדל'."
+                                } else {
+                                    "כל מי שיפעיל את צנחן יוכל להשתמש באפליקציות המחוברות ולשמוע תשובות בלי לפתוח נעילה."
+                                },
                             checked = settings.allowLockedAssistant,
                             onCheckedChange = onAllowLockedChange,
                         )

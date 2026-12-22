@@ -224,6 +224,7 @@ class FreefallSettings(
     }
 
     private fun load(): SettingsSnapshot {
+        val isUpgrade = prefs.all.isNotEmpty()
         val backends =
             normalizeBackends(
                 prefs
@@ -242,12 +243,15 @@ class FreefallSettings(
         val tts =
             runCatching { TtsMode.valueOf(prefs.getString(KEY_TTS_MODE, TtsMode.LOCKED.name).orEmpty()) }
                 .getOrDefault(TtsMode.LOCKED)
+        // Preserve prior hands-free default and skip onboarding for existing users upgrading from an earlier build.
+        val defaultHandsFree = isUpgrade
+        val defaultOnboardingDone = isUpgrade
         return SettingsSnapshot(
             liveMic = prefs.getBoolean(KEY_LIVE_MIC, true),
             effort = effort,
             backends = backends,
             virtualDisplay = prefs.getBoolean(KEY_VIRTUAL_DISPLAY, false),
-            assistantHandsFree = prefs.getBoolean(KEY_ASSISTANT_HANDS_FREE, false),
+            assistantHandsFree = prefs.getBoolean(KEY_ASSISTANT_HANDS_FREE, defaultHandsFree),
             allowLockedAssistant = access.getBoolean(KEY_LOCKED_ASSISTANT, false),
             shareNotificationSummary = access.getBoolean(KEY_NOTIFICATION_SUMMARY, false),
             ttsMode = tts,
@@ -268,7 +272,7 @@ class FreefallSettings(
             showInk = prefs.getBoolean(KEY_SHOW_INK, true),
             clearOnStop = prefs.getBoolean(KEY_CLEAR_ON_STOP, true),
             themeMode = theme,
-            onboardingDone = prefs.getBoolean(KEY_ONBOARDING_DONE, false),
+            onboardingDone = prefs.getBoolean(KEY_ONBOARDING_DONE, defaultOnboardingDone),
         )
     }
 
