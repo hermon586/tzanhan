@@ -9,6 +9,7 @@ import io.github.colonelpanic8.freefall.notifications.FreefallNotificationListen
 import io.github.colonelpanic8.freefall.notifications.NotificationItem
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -23,82 +24,111 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SkydiveSignalingTest {
+    private val stubAccess = SubscriptionAccess { error("No network") }
+    private val phoneDisplay = SkydiveDisplay(640, 1152, 1080, 1920)
+    private val virtualDisplaySize = SkydiveDisplay(720, 1600, 720, 1600)
+
+    private fun sessionPayload(
+        replies: SkydiveSignaling.Replies = SkydiveSignaling.Replies.OVERLAY,
+        virtualDisplay: Boolean = false,
+        ttsReplies: Boolean = false,
+        supportsPinch: Boolean = false,
+        supportsBackgroundSwitch: Boolean = false,
+        customInstructions: String? = null,
+        notificationsSummary: () -> String? = { null },
+        memorySummary: () -> String? = { null },
+        continuationNote: String? = null,
+        display: SkydiveDisplay = if (virtualDisplay) virtualDisplaySize else phoneDisplay,
+    ): JsonObject =
+        SkydiveSignaling(
+            access = stubAccess,
+            effort = "low",
+            replies = replies,
+            virtualDisplay = virtualDisplay,
+            ttsReplies = ttsReplies,
+            supportsBackgroundSwitch = supportsBackgroundSwitch,
+            customInstructions = customInstructions,
+            notificationsSummary = notificationsSummary,
+            memorySummary = memorySummary,
+            continuationNote = continuationNote,
+        ).payload("offer", "", display, supportsPinch = supportsPinch).getValue("session").jsonObject
+
     @Test
-    fun `listening starts with no invented user message and allows visible answers`() {
-        val access = SubscriptionAccess { error("No network") }
-        val signaling = SkydiveSignaling(access, "low", replies = SkydiveSignaling.Replies.OVERLAY)
-        val session = signaling.payload("offer", "", SkydiveDisplay(640, 1152, 1080, 1920)).getValue("session").jsonObject
-        assertFalse("input" in session)
+    fun `overlay, in-app, and pinch routes advertise matching drawing and command contracts`() {
+        val overlay = sessionPayload(replies = SkydiveSignaling.Replies.OVERLAY)
+        assertFalse("input" in overlay)
         assertEquals(
             """["ink","annotations.clear"]""",
-            session
+            overlay
                 .obj("computer")
                 ?.obj("drawing")
                 ?.get("supported")
                 .toString(),
         )
-        assertTrue(session.str("context").orEmpty().contains("text1"))
-    }
+        assertTrue(overlay.str("context").orEmpty().contains("text1"))
 
-    @Test
-    fun `in-app answers travel over ink without requiring an overlay`() {
-        val access = SubscriptionAccess { error("No network") }
-        val signaling = SkydiveSignaling(access, "low", replies = SkydiveSignaling.Replies.IN_APP)
-        val session = signaling.payload("offer", "", SkydiveDisplay(640, 1152, 1080, 1920)).getValue("session").jsonObject
+        val inApp = sessionPayload(replies = SkydiveSignaling.Replies.IN_APP)
         assertTrue(
-            session
+            inApp
                 .obj("computer")
                 ?.obj("drawing")
                 ?.get("supported")
                 .toString()
                 .contains("\"ink\""),
         )
-        assertTrue(session.str("context").orEmpty().contains(SkydivePrompts.LIVE_IN_APP))
-        assertFalse(session.str("context").orEmpty().contains("@ff zoom in"))
-        assertFalse(session.str("context").orEmpty().contains(SkydivePrompts.LIVE_VIRTUAL_DISPLAY))
+        val inAppContext = inApp.str("context").orEmpty()
+        assertTrue(inAppContext.contains(SkydivePrompts.LIVE_IN_APP))
+        assertFalse(inAppContext.contains("@ff zoom in"))
+        assertFalse(inAppContext.contains(SkydivePrompts.LIVE_VIRTUAL_DISPLAY))
+
+        val pinchContext = sessionPayload(replies = SkydiveSignaling.Replies.OVERLAY, supportsPinch = true).str("context").orEmpty()
+        assertTrue(pinchContext.contains("@ff zoom in"))
+        assertTrue(pinchContext.contains("@ff zoom out"))
+        assertTrue(pinchContext.contains("Use computer.text only for typing into an app or sending a @ff command."))
+        assertFalse(pinchContext.contains("Use computer.text only for typing into an app."))
     }
 
     @Test
-    fun `virtual display sessions advertise the offscreen display prompt`() {
-        val access = SubscriptionAccess { error("No network") }
-        val signaling =
-            SkydiveSignaling(
-                access = access,
-                effort = "low",
+    fun `virtual display, tts, and display-switching prompts match route capabilities`() {
+        val virtualOnly =
+            sessionPayload(
                 replies = SkydiveSignaling.Replies.IN_APP,
                 virtualDisplay = true,
-            )
-        val session =
-            signaling.payload("offer", "", SkydiveDisplay(720, 1600, 720, 1600), supportsPinch = true).getValue("session").jsonObject
-        val context = session.str("context").orEmpty()
-        assertTrue(context.contains(SkydivePrompts.LIVE_VIRTUAL_DISPLAY))
-        assertTrue(context.contains("@ff apps"))
-        assertFalse(context.contains("Swipe up on the launcher"))
-        assertTrue(context.contains(SkydivePrompts.LIVE_IN_APP.substringBefore("Use computer.text")))
-        assertFalse(context.contains(SkydivePrompts.LIVE_TTS_REPLIES))
-    }
+                supportsPinch = true,
+            ).str("context").orEmpty()
+        assertTrue(virtualOnly.contains(SkydivePrompts.LIVE_VIRTUAL_DISPLAY))
+        assertTrue(virtualOnly.contains("@ff apps"))
+        assertFalse(virtualOnly.contains("Swipe up on the launcher"))
+        assertTrue(virtualOnly.contains(SkydivePrompts.LIVE_IN_APP.substringBefore("Use computer.text")))
+        assertFalse(virtualOnly.contains(SkydivePrompts.LIVE_TTS_REPLIES))
 
-    @Test
-    fun `tts-enabled sessions advertise spoken reply hint`() {
-        val access = SubscriptionAccess { error("No network") }
-        val signaling =
-            SkydiveSignaling(
-                access = access,
-                effort = "low",
+        val ttsContext =
+            sessionPayload(
                 replies = SkydiveSignaling.Replies.IN_APP,
                 virtualDisplay = true,
                 ttsReplies = true,
-            )
-        val session =
-            signaling.payload("offer", "", SkydiveDisplay(720, 1600, 720, 1600), supportsPinch = true).getValue("session").jsonObject
-        val context = session.str("context").orEmpty()
-        assertTrue(context.contains(SkydivePrompts.LIVE_VIRTUAL_DISPLAY))
-        assertTrue(context.contains(SkydivePrompts.LIVE_TTS_REPLIES))
-        assertFalse(context.contains("cannot hear you"))
+                supportsPinch = true,
+                supportsBackgroundSwitch = true,
+            ).str("context").orEmpty()
+        assertTrue(ttsContext.contains(SkydivePrompts.LIVE_VIRTUAL_DISPLAY))
+        assertTrue(ttsContext.contains(SkydivePrompts.LIVE_TTS_REPLIES))
+        assertFalse(ttsContext.contains("cannot hear you"))
+        assertTrue(ttsContext.contains(SkydivePrompts.LIVE_SWITCH_TO_SCREEN))
+        assertFalse(ttsContext.contains(SkydivePrompts.LIVE_SWITCH_TO_BACKGROUND))
+
+        val mainSwitchContext =
+            sessionPayload(
+                replies = SkydiveSignaling.Replies.OVERLAY,
+                virtualDisplay = false,
+                supportsPinch = true,
+                supportsBackgroundSwitch = true,
+            ).str("context").orEmpty()
+        assertTrue(mainSwitchContext.contains(SkydivePrompts.LIVE_SWITCH_TO_BACKGROUND))
+        assertFalse(mainSwitchContext.contains(SkydivePrompts.LIVE_SWITCH_TO_SCREEN))
     }
 
     @Test
-    fun `notification summary omits ongoing items and is embedded in virtual display context`() {
+    fun `context embeds notification summary, memory, custom instructions, and continuation notes`() {
         val now = 10_000_000L
         val summary =
             FreefallNotificationListener.formatPromptSummary(
@@ -112,105 +142,32 @@ class SkydiveSignalingTest {
         assertTrue(summary.orEmpty().contains("Messages (2m ago): Mom — Dinner at 7?"))
         assertFalse(summary.orEmpty().contains("Now Playing"))
 
-        val access = SubscriptionAccess { error("No network") }
-        val signaling =
-            SkydiveSignaling(
-                access = access,
-                effort = "low",
+        val virtualWithNotifications =
+            sessionPayload(
                 replies = SkydiveSignaling.Replies.IN_APP,
                 virtualDisplay = true,
                 ttsReplies = true,
+                supportsPinch = true,
                 notificationsSummary = { summary },
-            )
-        val session =
-            signaling.payload("offer", "", SkydiveDisplay(720, 1600, 720, 1600), supportsPinch = true).getValue("session").jsonObject
-        val context = session.str("context").orEmpty()
-        assertTrue(context.contains("Dinner at 7?"))
-        assertTrue(context.contains("@ff notifications"))
-    }
+            ).str("context").orEmpty()
+        assertTrue(virtualWithNotifications.contains("Dinner at 7?"))
+        assertTrue(virtualWithNotifications.contains("@ff notifications"))
 
-    @Test
-    fun `pinch-capable routes advertise @ff zoom commands without contradicting computer text`() {
-        val access = SubscriptionAccess { error("No network") }
-        val signaling = SkydiveSignaling(access, "low", replies = SkydiveSignaling.Replies.OVERLAY)
-        val session =
-            signaling.payload("offer", "", SkydiveDisplay(640, 1152, 1080, 1920), supportsPinch = true).getValue("session").jsonObject
-        val context = session.str("context").orEmpty()
-        assertTrue(context.contains("@ff zoom in"))
-        assertTrue(context.contains("@ff zoom out"))
-        assertTrue(context.contains("Use computer.text only for typing into an app or sending a @ff command."))
-        assertFalse(context.contains("Use computer.text only for typing into an app."))
-    }
-
-    @Test
-    fun `display switching hints advertise background switch on main screen and screen switch on virtual display`() {
-        val access = SubscriptionAccess { error("No network") }
-        val mainSignaling =
-            SkydiveSignaling(
-                access = access,
-                effort = "low",
-                replies = SkydiveSignaling.Replies.OVERLAY,
-                virtualDisplay = false,
-                supportsBackgroundSwitch = true,
-            )
-        val mainContext =
-            mainSignaling
-                .payload("offer", "", SkydiveDisplay(640, 1152, 1080, 1920), supportsPinch = true)
-                .getValue("session")
-                .jsonObject
-                .str("context")
-                .orEmpty()
-        assertTrue(mainContext.contains(SkydivePrompts.LIVE_SWITCH_TO_BACKGROUND))
-        assertFalse(mainContext.contains(SkydivePrompts.LIVE_SWITCH_TO_SCREEN))
-
-        val virtualSignaling =
-            SkydiveSignaling(
-                access = access,
-                effort = "low",
-                replies = SkydiveSignaling.Replies.IN_APP,
-                virtualDisplay = true,
-                ttsReplies = true,
-                supportsBackgroundSwitch = true,
-            )
-        val virtualContext =
-            virtualSignaling
-                .payload("offer", "", SkydiveDisplay(720, 1600, 720, 1600), supportsPinch = true)
-                .getValue("session")
-                .jsonObject
-                .str("context")
-                .orEmpty()
-        assertTrue(virtualContext.contains(SkydivePrompts.LIVE_SWITCH_TO_SCREEN))
-        assertFalse(virtualContext.contains(SkydivePrompts.LIVE_SWITCH_TO_BACKGROUND))
-    }
-
-    @Test
-    fun `custom instructions and @ff open hint are included when configured`() {
-        val access = SubscriptionAccess { error("No network") }
-        val signaling =
-            SkydiveSignaling(
-                access = access,
-                effort = "low",
+        val customSession =
+            sessionPayload(
+                supportsPinch = true,
                 customInstructions = "תמיד תשאל אישור לפני שליחת הודעה בווצאפ.",
                 memorySummary = { "Saved personal memory:\n- חניה = B14" },
                 continuationNote = "continue WhatsApp reply",
             )
-        val session =
-            signaling
-                .payload(
-                    "offer",
-                    "",
-                    SkydiveDisplay(640, 1152, 1080, 1920),
-                    supportsPinch = true,
-                ).getValue("session")
-                .jsonObject
-        assertFalse("input" in session)
-        val context = session.str("context").orEmpty()
-        assertTrue(context.contains(SkydivePrompts.LIVE_OPEN_APP))
-        assertTrue(context.contains(SkydivePrompts.LIVE_SUPERPOWERS))
-        assertTrue(context.contains(SkydivePrompts.LIVE_LANGUAGE_AND_MESSAGING))
-        assertTrue(context.contains("- חניה = B14"))
-        assertTrue(context.contains("תמיד תשאל אישור לפני שליחת הודעה בווצאפ."))
-        assertTrue(context.contains("continue WhatsApp reply"))
+        assertFalse("input" in customSession)
+        val customContext = customSession.str("context").orEmpty()
+        assertTrue(customContext.contains(SkydivePrompts.LIVE_OPEN_APP))
+        assertTrue(customContext.contains(SkydivePrompts.LIVE_SUPERPOWERS))
+        assertTrue(customContext.contains(SkydivePrompts.LIVE_LANGUAGE_AND_MESSAGING))
+        assertTrue(customContext.contains("- חניה = B14"))
+        assertTrue(customContext.contains("תמיד תשאל אישור לפני שליחת הודעה בווצאפ."))
+        assertTrue(customContext.contains("continue WhatsApp reply"))
     }
 
     @Test
@@ -242,9 +199,8 @@ class SkydiveSignalingTest {
                         }
                     }.build()
             val signaling = SkydiveSignaling(SubscriptionAccess(tokens), "low", client)
-            val display = SkydiveDisplay(640, 1152, 1080, 1920)
-            assertEquals("answer", signaling.answer("offer", "Open Clock", display, supportsPinch = false))
-            val problem = runCatching { signaling.answer("another", "Stop", display, supportsPinch = false) }.exceptionOrNull()
+            assertEquals("answer", signaling.answer("offer", "Open Clock", phoneDisplay, supportsPinch = false))
+            val problem = runCatching { signaling.answer("another", "Stop", phoneDisplay, supportsPinch = false) }.exceptionOrNull()
             assertTrue(problem is SkydiveFailure && problem.message.orEmpty().contains("403"))
             assertFalse(problem.toString().contains("secret"))
             assertEquals(2, bodies.size)

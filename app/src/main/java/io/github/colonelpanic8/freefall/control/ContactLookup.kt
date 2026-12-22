@@ -3,6 +3,7 @@ package io.github.colonelpanic8.freefall.control
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import android.provider.ContactsContract
 import androidx.core.content.ContextCompat
 
@@ -25,6 +26,12 @@ internal sealed interface ContactResolution {
 }
 
 internal object ContactLookup {
+    private const val CACHE_TTL_MS = 30_000L
+    private val WHITESPACE_REGEX = Regex("\\s+")
+    private val cacheLock = Any()
+    private var cachedContacts: List<ContactMatch>? = null
+    private var cachedAtMs = 0L
+
     fun hasContactsPermission(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
 
@@ -38,7 +45,7 @@ internal object ContactLookup {
         for (ch in trimmed) {
             when {
                 ch.isDigit() -> digits++
-                ch in setOf('+', '-', ' ', '(', ')', '.') -> Unit
+                ch == '+' || ch == '-' || ch == ' ' || ch == '(' || ch == ')' || ch == '.' -> Unit
                 else -> return false
             }
         }
@@ -123,8 +130,37 @@ internal object ContactLookup {
             return ContactResolution.Unique(ContactMatch(label, phone))
         }
 
-        if (!hasContactsPermission(context)) return ContactResolution.NotFound
-        return resolveFromList(query, queryContacts(context))
+        if (!hasContactsPermission(context)) {
+            synchronized(cacheLock) { cachedContacts = null }
+            return ContactResolution.NotFound
+        }
+        val (contacts, fromCache) = loadContacts(context, forceRefresh = false)
+        val resolution = resolveFromList(query, contacts)
+        if (resolution is ContactResolution.NotFound && fromCache) {
+            return resolveFromList(query, loadContacts(context, forceRefresh = true).first)
+        }
+        return resolution
+    }
+
+    private fun loadContacts(
+        context: Context,
+        forceRefresh: Boolean,
+    ): Pair<List<ContactMatch>, Boolean> {
+        val now = SystemClock.elapsedRealtime()
+        if (!forceRefresh) {
+            synchronized(cacheLock) {
+                val existing = cachedContacts
+                if (existing != null && now - cachedAtMs < CACHE_TTL_MS) {
+                    return existing to true
+                }
+            }
+        }
+        val fresh = queryContacts(context)
+        synchronized(cacheLock) {
+            cachedContacts = fresh
+            cachedAtMs = SystemClock.elapsedRealtime()
+        }
+        return fresh to false
     }
 
     private fun queryContacts(context: Context): List<ContactMatch> {
@@ -169,7 +205,7 @@ internal object ContactLookup {
             .replace("״", "")
             .replace("\"", "")
             .replace("׳", "'")
-            .replace(Regex("\\s+"), " ")
+            .replace(WHITESPACE_REGEX, " ")
 
     private fun expandNameTerms(query: String): List<String> =
         buildList {

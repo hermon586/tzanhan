@@ -7,26 +7,15 @@ import kotlin.io.encoding.Base64
 
 class AccessibilityControlTest {
     @Test
-    fun decodesHebrewUtf8Base64() {
+    fun `accessibilityTextLogic decodes Hebrew Base64, merges text, and handles backspace`() {
         val sample = "שלום עולם! מה קורה?"
         val encoded = Base64.encode(sample.encodeToByteArray())
         assertEquals(sample, AccessibilityTextLogic.decodeBase64Text(encoded))
-    }
 
-    @Test
-    fun mergeTextReplacesWhenClearIsTrue() {
         assertEquals(
             "הודעה חדשה",
-            AccessibilityTextLogic.mergeText(
-                existing = "טקסט ישן",
-                incoming = "הודעה חדשה",
-                clear = true,
-            ),
+            AccessibilityTextLogic.mergeText(existing = "טקסט ישן", incoming = "הודעה חדשה", clear = true),
         )
-    }
-
-    @Test
-    fun mergeTextAppendsWhenSelectionUnavailable() {
         assertEquals(
             "שלום עולם",
             AccessibilityTextLogic.mergeText(
@@ -37,10 +26,6 @@ class AccessibilityControlTest {
                 selectionEnd = -1,
             ),
         )
-    }
-
-    @Test
-    fun mergeTextInsertsAtCursorAndReplacesSelection() {
         assertEquals(
             "שלום דנה מה שלומך",
             AccessibilityTextLogic.mergeText(
@@ -51,10 +36,7 @@ class AccessibilityControlTest {
                 selectionEnd = 9,
             ),
         )
-    }
 
-    @Test
-    fun backspaceRemovesLastCharOrSelection() {
         assertEquals("שלו", AccessibilityTextLogic.backspaceText("שלום"))
         assertEquals("שלום ", AccessibilityTextLogic.backspaceText("שלום עולם", 5, 9))
         assertEquals("שום", AccessibilityTextLogic.backspaceText("שלום", 2, 2))

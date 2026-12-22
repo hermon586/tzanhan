@@ -13,12 +13,14 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RequiresApi
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -38,6 +40,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -67,6 +70,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import io.github.colonelpanic8.freefall.auth.ChatGptAccount
 import io.github.colonelpanic8.freefall.control.ScreenControlStatus
 import io.github.colonelpanic8.freefall.control.ScreenRouteStatus
+import io.github.colonelpanic8.freefall.control.ShizukuControlHost
 import io.github.colonelpanic8.freefall.data.FreefallSettings
 import io.github.colonelpanic8.freefall.data.MemoryEntry
 import io.github.colonelpanic8.freefall.data.MemoryLogic
@@ -168,13 +172,11 @@ internal fun SettingsSheet(
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var page by remember { mutableStateOf(SettingsPage.MAIN) }
-    var portalPortText by remember(settings.portalPort) { mutableStateOf(settings.portalPort.toString()) }
-    var portalTokenText by remember { mutableStateOf("") }
-    var showPortalEditor by remember { mutableStateOf(false) }
     var instructionsDraft by remember(settings.customInstructions) { mutableStateOf(settings.customInstructions) }
     var memoryKeyDraft by remember { mutableStateOf("") }
     var memoryValueDraft by remember { mutableStateOf("") }
     var showMemoryEditor by remember { mutableStateOf(false) }
+    val virtualDisplayAvailable = virtualDisplaySupported && screenControl.shizukuReady
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -189,6 +191,7 @@ internal fun SettingsSheet(
                 screenControl = screenControl,
                 defaultAssistant = defaultAssistant,
                 microphoneGranted = microphoneGranted,
+                shizukuSupported = shizukuSupported,
                 onRequestShizuku = onRequestShizuku,
                 onRequestMicrophone = onRequestMicrophone,
                 onAllowLockedChange = onAllowLockedChange,
@@ -251,31 +254,36 @@ internal fun SettingsSheet(
                         shape = MaterialTheme.shapes.small,
                     )
                     val dirty = instructionsDraft.trim() != settings.customInstructions.trim()
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (instructionsDraft.isNotBlank() || settings.customInstructions.isNotBlank()) {
-                            TextButton(
-                                onClick = {
-                                    instructionsDraft = ""
-                                    onCustomInstructionsChange("")
-                                },
-                            ) {
-                                Text("נקה")
-                            }
-                        }
-                        Button(
-                            onClick = {
-                                onCustomInstructionsChange(instructionsDraft)
-                                Toast.makeText(context, "ההוראות האישיות נשמרו.", Toast.LENGTH_SHORT).show()
-                            },
-                            enabled = dirty,
-                            shape = MaterialTheme.shapes.small,
-                            modifier = Modifier.heightIn(min = 42.dp),
+                    val hasAnyInstructions =
+                        instructionsDraft.isNotBlank() || settings.customInstructions.isNotBlank()
+                    AnimatedVisibility(visible = dirty || hasAnyInstructions) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("שמור")
+                            if (hasAnyInstructions) {
+                                TextButton(
+                                    onClick = {
+                                        instructionsDraft = ""
+                                        onCustomInstructionsChange("")
+                                    },
+                                ) {
+                                    Text("נקה")
+                                }
+                            }
+                            if (dirty) {
+                                Button(
+                                    onClick = {
+                                        onCustomInstructionsChange(instructionsDraft)
+                                        Toast.makeText(context, "ההוראות האישיות נשמרו.", Toast.LENGTH_SHORT).show()
+                                    },
+                                    shape = MaterialTheme.shapes.small,
+                                    modifier = Modifier.heightIn(min = 42.dp),
+                                ) {
+                                    Text("שמור")
+                                }
+                            }
                         }
                     }
                 }
@@ -285,51 +293,56 @@ internal fun SettingsSheet(
             SectionLabel("קיצורים מהירים וזיכרון אישי", trailing = "${memoryEntries.size}/${MemoryLogic.MAX_ENTRIES}")
             SurfaceGroup {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("אנשי קשר (לווצאפ וחיוג לפי שם)", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                if (contactsGranted) {
-                                    "מאושר — אפשר לומר \"שלח לדני בווצאפ\" או \"תתקשר לאמא\"."
-                                } else {
-                                    "מאפשר פתיחת צ׳אט ווצאפ וחיוג מיידי לפי שם איש קשר."
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                    if (contactsGranted && callGranted) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("הרשאות קיצורי דרך", style = MaterialTheme.typography.titleMedium)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                GrantedPermissionBadge("אנשי קשר · מאושר")
+                                GrantedPermissionBadge("חיוג ישיר · מאושר")
+                            }
                         }
-                        if (!contactsGranted) {
-                            TextButton(onClick = onRequestContacts) { Text("אפשר") }
+                    } else {
+                        if (contactsGranted) {
+                            CompactGrantedRow(title = "אנשי קשר (לווצאפ וחיוג לפי שם)")
                         } else {
-                            LeadGlyph(LeadGlyphKind.FILLED, LocalFreefallColors.current.success)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("אנשי קשר (לווצאפ וחיוג לפי שם)", style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        "מאפשר פתיחת צ׳אט ווצאפ וחיוג מיידי לפי שם איש קשר.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                TextButton(onClick = onRequestContacts) { Text("אפשר") }
+                            }
                         }
-                    }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("חיוג ישיר", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                if (callGranted) {
-                                    "מאושר — המודל מוציא את השיחה מיד."
-                                } else {
-                                    "אופציונלי. בלעדיו החייגן ייפתח עם המספר מוכן ללחיצה."
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        if (!callGranted) {
-                            TextButton(onClick = onRequestCall) { Text("אפשר") }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        if (callGranted) {
+                            CompactGrantedRow(title = "חיוג ישיר")
                         } else {
-                            LeadGlyph(LeadGlyphKind.FILLED, LocalFreefallColors.current.success)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("חיוג ישיר", style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        "אופציונלי. בלעדיו החייגן ייפתח עם המספר מוכן ללחיצה.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                TextButton(onClick = onRequestCall) { Text("אפשר") }
+                            }
                         }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -350,39 +363,41 @@ internal fun SettingsSheet(
                             Text(if (showMemoryEditor) "סגור" else "הוסף")
                         }
                     }
-                    if (showMemoryEditor) {
-                        OutlinedTextField(
-                            value = memoryKeyDraft,
-                            onValueChange = { memoryKeyDraft = it.take(MemoryLogic.MAX_KEY_CHARS) },
-                            label = { Text("מפתח (למשל: בית, אשתי, חניה)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = MaterialTheme.shapes.small,
-                        )
-                        OutlinedTextField(
-                            value = memoryValueDraft,
-                            onValueChange = { memoryValueDraft = it.take(MemoryLogic.MAX_VALUE_CHARS) },
-                            label = { Text("ערך (למשל: רחוב הרצל 12, או 050...)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = MaterialTheme.shapes.small,
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
-                        ) {
-                            Button(
-                                onClick = {
-                                    onRememberMemory(memoryKeyDraft, memoryValueDraft)
-                                    memoryKeyDraft = ""
-                                    memoryValueDraft = ""
-                                    showMemoryEditor = false
-                                },
-                                enabled = memoryKeyDraft.isNotBlank() && memoryValueDraft.isNotBlank(),
+                    AnimatedVisibility(visible = showMemoryEditor) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedTextField(
+                                value = memoryKeyDraft,
+                                onValueChange = { memoryKeyDraft = it.take(MemoryLogic.MAX_KEY_CHARS) },
+                                label = { Text("מפתח (למשל: בית, אשתי, חניה)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
                                 shape = MaterialTheme.shapes.small,
-                                modifier = Modifier.heightIn(min = 42.dp),
+                            )
+                            OutlinedTextField(
+                                value = memoryValueDraft,
+                                onValueChange = { memoryValueDraft = it.take(MemoryLogic.MAX_VALUE_CHARS) },
+                                label = { Text("ערך (למשל: רחוב הרצל 12, או 050...)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = MaterialTheme.shapes.small,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
                             ) {
-                                Text("שמור בזיכרון")
+                                Button(
+                                    onClick = {
+                                        onRememberMemory(memoryKeyDraft, memoryValueDraft)
+                                        memoryKeyDraft = ""
+                                        memoryValueDraft = ""
+                                        showMemoryEditor = false
+                                    },
+                                    enabled = memoryKeyDraft.isNotBlank() && memoryValueDraft.isNotBlank(),
+                                    shape = MaterialTheme.shapes.small,
+                                    modifier = Modifier.heightIn(min = 42.dp),
+                                ) {
+                                    Text("שמור בזיכרון")
+                                }
                             }
                         }
                     }
@@ -410,148 +425,54 @@ internal fun SettingsSheet(
                                 TextButton(onClick = { onForgetMemory(entry.key) }) { Text("מחק") }
                             }
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
-                        ) {
-                            TextButton(onClick = onClearMemory) {
-                                Text("נקה את כל הזיכרון", color = MaterialTheme.colorScheme.error)
+                        if (memoryEntries.size > 1) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                TextButton(onClick = onClearMemory) {
+                                    Text("נקה את כל הזיכרון", color = MaterialTheme.colorScheme.error)
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // 2. Screen control
-            SectionLabel("שליטה במסך")
-            val primaryBackend = settings.backends.firstOrNull() ?: "shizuku"
-            SegmentedRow(
-                options = listOf("shizuku" to "Shizuku", "accessibility" to "נגישות", "portal" to "Portal"),
-                selected = primaryBackend,
-                onSelect = onPreferredRouteChange,
+            // 2. Screen control (context-aware progressive disclosure)
+            ScreenControlSection(
+                settings = settings,
+                screenControl = screenControl,
+                shizukuSupported = shizukuSupported,
+                virtualDisplaySupported = virtualDisplaySupported,
+                onPreferredRouteChange = onPreferredRouteChange,
+                onVirtualDisplayChange = onVirtualDisplayChange,
+                onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+                onRequestShizuku = onRequestShizuku,
+                onOpenShizuku = onOpenShizuku,
+                onRestartShizuku = onRestartShizuku,
+                onRefreshRoutes = onRefreshRoutes,
+                onSavePortal = onSavePortal,
             )
-
-            if (virtualDisplaySupported) {
-                SurfaceGroup {
-                    SettingSwitchRow(
-                        title = "מסך ברקע כברירת מחדל",
-                        subtitle =
-                            "כל שיחה תתחיל במסך נפרד. אפשר לעבור בין המסכים בקול בכל רגע.",
-                        checked = settings.virtualDisplay,
-                        onCheckedChange = onVirtualDisplayChange,
-                    )
-                }
-            }
-
-            SurfaceGroup {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    screenControl.routes.forEachIndexed { index, route ->
-                        if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        RouteStatusRow(route)
-                    }
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (Build.VERSION.SDK_INT >= 30) {
-                            FilledTonalButton(
-                                onClick = onOpenAccessibilitySettings,
-                                modifier = Modifier.heightIn(min = 48.dp),
-                                shape = MaterialTheme.shapes.small,
-                            ) {
-                                Text("הגדרות נגישות", style = MaterialTheme.typography.labelLarge)
-                            }
-                        }
-                        if (shizukuSupported) {
-                            FilledTonalButton(
-                                onClick = onRequestShizuku,
-                                modifier = Modifier.heightIn(min = 48.dp),
-                                shape = MaterialTheme.shapes.small,
-                            ) {
-                                Text("אשר Shizuku", style = MaterialTheme.typography.labelLarge)
-                            }
-                            FilledTonalButton(
-                                onClick = onOpenShizuku,
-                                modifier = Modifier.heightIn(min = 48.dp),
-                                shape = MaterialTheme.shapes.small,
-                            ) {
-                                Text("פתח Shizuku", style = MaterialTheme.typography.labelLarge)
-                            }
-                            FilledTonalButton(
-                                onClick = onRestartShizuku,
-                                modifier = Modifier.heightIn(min = 48.dp),
-                                shape = MaterialTheme.shapes.small,
-                            ) {
-                                Text("אתחל", style = MaterialTheme.typography.labelLarge)
-                            }
-                        }
-                        FilledTonalButton(
-                            onClick = { showPortalEditor = !showPortalEditor },
-                            modifier = Modifier.heightIn(min = 48.dp),
-                            shape = MaterialTheme.shapes.small,
-                        ) {
-                            Text("Portal", style = MaterialTheme.typography.labelLarge)
-                        }
-                    }
-
-                    if (showPortalEditor) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Text(
-                            "שרת Portal מקומי (127.0.0.1)",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            OutlinedTextField(
-                                value = portalPortText,
-                                onValueChange = { portalPortText = it.filter(Char::isDigit).take(5) },
-                                label = { Text("פורט") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                modifier = Modifier.weight(0.35f),
-                            )
-                            OutlinedTextField(
-                                value = portalTokenText,
-                                onValueChange = { portalTokenText = it },
-                                label = { Text(if (settings.hasPortalToken) "החלף אסימון" else "אסימון (Token)") },
-                                singleLine = true,
-                                visualTransformation = PasswordVisualTransformation(),
-                                modifier = Modifier.weight(0.65f),
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
-                        ) {
-                            TextButton(onClick = onRefreshRoutes) { Text("בדוק") }
-                            Button(
-                                onClick = {
-                                    val port = portalPortText.toIntOrNull()?.coerceIn(1, 65535) ?: settings.portalPort
-                                    onSavePortal(port, portalTokenText)
-                                    portalTokenText = ""
-                                    showPortalEditor = false
-                                    onRefreshRoutes()
-                                },
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) {
-                                Text("שמור Portal")
-                            }
-                        }
-                    }
-                }
-            }
 
             // 2b. Voice Assistant
             SectionLabel("עוזר קולי ודיבור")
+            val ttsSummary =
+                when (settings.ttsMode) {
+                    TtsMode.ALWAYS -> "הקראה קולית: תמיד"
+                    TtsMode.BLUETOOTH -> "הקראה קולית: רכב/BT"
+                    TtsMode.LOCKED -> if (virtualDisplayAvailable) "הקראה קולית: כשנעול" else null
+                    TtsMode.OFF -> null
+                }
             val assistantSummary =
                 buildList {
-                    if (virtualDisplaySupported && settings.assistantHandsFree) add("מסך ברקע ללא ידיים")
-                    if (settings.allowLockedAssistant) add("פועל גם כשנעול")
-                    if (canReadNotifications && settings.shareNotificationSummary) add("תקציר התראות פעיל")
+                    if (defaultAssistant) add("עוזר ברירת מחדל")
+                    if (virtualDisplayAvailable && settings.assistantHandsFree) add("מסך ברקע ללא ידיים")
+                    if (virtualDisplayAvailable && settings.allowLockedAssistant) add("פועל גם כשנעול")
+                    if (virtualDisplayAvailable && canReadNotifications && settings.shareNotificationSummary) {
+                        add("תקציר התראות פעיל")
+                    }
+                    if (ttsSummary != null) add(ttsSummary)
                     if (isEmpty()) add("מחוות, הרשאות והקראה קולית")
                 }.joinToString(" · ")
             SurfaceGroup(
@@ -578,7 +499,7 @@ internal fun SettingsSheet(
                 }
             }
 
-            // 3. Overlay
+            // 3. Overlay (context-aware progressive disclosure)
             SectionLabel("שכבת ציור ובועה צפה")
             SurfaceGroup {
                 Column {
@@ -589,67 +510,98 @@ internal fun SettingsSheet(
                         Column(Modifier.weight(1f)) {
                             Text("הצגה מעל אפליקציות אחרות", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                if (canDrawOverlay) "מאושר — ציורים ובועה צפה פעילים" else "נדרש להצגת ציורים ובועת השליטה",
+                                if (canDrawOverlay) {
+                                    "מאושר — ציורים ובועה צפה פעילים"
+                                } else {
+                                    "נדרש להצגת ציורים ובועת השליטה"
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         if (!canDrawOverlay && Build.VERSION.SDK_INT >= 26) {
                             TextButton(onClick = { context.openOverlayPermissionSettings() }) { Text("אפשר") }
-                        } else {
+                        } else if (canDrawOverlay) {
                             LeadGlyph(LeadGlyphKind.FILLED, LocalFreefallColors.current.success)
                         }
                     }
-                    HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                    SettingSwitchRow(
-                        title = "בועת שליטה צפה",
-                        subtitle = "כפתורי שליטה קומפקטיים הניתנים לגרירה מעל המסך",
-                        checked = settings.floatingPill,
-                        onCheckedChange = onFloatingPillChange,
-                    )
-                    HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("צורה במנוחה", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "איך הבועה נראית אחרי 4 שניות",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    AnimatedVisibility(visible = canDrawOverlay) {
+                        Column {
+                            HorizontalDivider(
+                                Modifier.padding(vertical = 8.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant,
                             )
-                        }
-                        Box(Modifier.fillMaxWidth(0.45f)) {
-                            SegmentedRow(
-                                options = listOf("BEAD" to "נקודה", "PILL" to "בועה"),
-                                selected = settings.restMode.name,
-                                onSelect = { onRestModeChange(OverlayRestMode.valueOf(it)) },
+                            SettingSwitchRow(
+                                title = "בועת שליטה צפה",
+                                subtitle = "כפתורי שליטה קומפקטיים הניתנים לגרירה מעל המסך",
+                                checked = settings.floatingPill,
+                                onCheckedChange = onFloatingPillChange,
                             )
+                            AnimatedVisibility(visible = settings.floatingPill) {
+                                Column {
+                                    HorizontalDivider(
+                                        Modifier.padding(vertical = 8.dp),
+                                        color = MaterialTheme.colorScheme.outlineVariant,
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text("צורה במנוחה", style = MaterialTheme.typography.titleMedium)
+                                            Text(
+                                                "איך הבועה נראית אחרי 4 שניות",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        Box(Modifier.fillMaxWidth(0.45f)) {
+                                            SegmentedRow(
+                                                options = listOf("BEAD" to "נקודה", "PILL" to "בועה"),
+                                                selected = settings.restMode.name,
+                                                onSelect = { onRestModeChange(OverlayRestMode.valueOf(it)) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            HorizontalDivider(
+                                Modifier.padding(vertical = 8.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                            )
+                            SettingSwitchRow(
+                                title = "הצג הקשות של Skydive",
+                                subtitle = "אנימציית אדוות והחלקות בזמן פעולה",
+                                checked = settings.tapFeedback,
+                                onCheckedChange = onTapFeedbackChange,
+                            )
+                            HorizontalDivider(
+                                Modifier.padding(vertical = 8.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                            )
+                            SettingSwitchRow(
+                                title = "הצג ציורים והערות",
+                                subtitle = "מסתיר ציורים בלי למחוק אותם",
+                                checked = settings.showInk,
+                                onCheckedChange = onShowInkChange,
+                            )
+                            AnimatedVisibility(visible = settings.showInk) {
+                                Column {
+                                    HorizontalDivider(
+                                        Modifier.padding(vertical = 8.dp),
+                                        color = MaterialTheme.colorScheme.outlineVariant,
+                                    )
+                                    SettingSwitchRow(
+                                        title = "נקה ציורים בסיום",
+                                        subtitle = "מסיר סימונים אוטומטית כשהסשן מסתיים",
+                                        checked = settings.clearOnStop,
+                                        onCheckedChange = onClearOnStopChange,
+                                    )
+                                }
+                            }
                         }
                     }
-                    HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                    SettingSwitchRow(
-                        title = "הצג הקשות של Skydive",
-                        subtitle = "אנימציית אדוות והחלקות בזמן פעולה",
-                        checked = settings.tapFeedback,
-                        onCheckedChange = onTapFeedbackChange,
-                    )
-                    HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                    SettingSwitchRow(
-                        title = "הצג ציורים והערות",
-                        subtitle = "מסתיר ציורים בלי למחוק אותם",
-                        checked = settings.showInk,
-                        onCheckedChange = onShowInkChange,
-                    )
-                    HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                    SettingSwitchRow(
-                        title = "נקה ציורים בסיום",
-                        subtitle = "מסיר סימונים אוטומטית כשהסשן מסתיים",
-                        checked = settings.clearOnStop,
-                        onCheckedChange = onClearOnStopChange,
-                    )
                 }
             }
 
@@ -706,6 +658,407 @@ internal fun SettingsSheet(
     }
 }
 
+internal fun ScreenControlStatus.isShizukuInstalled(shizukuSupported: Boolean): Boolean =
+    shizukuSupported &&
+        shizukuAccess != null &&
+        shizukuAccess != ShizukuControlHost.NOT_INSTALLED
+
+@Composable
+private fun ColumnScope.ScreenControlSection(
+    settings: SettingsSnapshot,
+    screenControl: ScreenControlStatus,
+    shizukuSupported: Boolean,
+    virtualDisplaySupported: Boolean,
+    onPreferredRouteChange: (String) -> Unit,
+    onVirtualDisplayChange: (Boolean) -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    onRequestShizuku: () -> Unit,
+    onOpenShizuku: () -> Unit,
+    onRestartShizuku: () -> Unit,
+    onRefreshRoutes: () -> Unit,
+    onSavePortal: (Int, String) -> Unit,
+) {
+    val primaryBackend = settings.backends.firstOrNull() ?: "shizuku"
+    val accessibilityRoute = screenControl.routes.firstOrNull { it.id == "accessibility" }
+    val shizukuRoute = screenControl.routes.firstOrNull { it.id == "shizuku" }
+    val portalRoute = screenControl.routes.firstOrNull { it.id == "portal" }
+
+    val shizukuInstalled = screenControl.isShizukuInstalled(shizukuSupported)
+    val virtualDisplayAvailable = virtualDisplaySupported && screenControl.shizukuReady
+    val shizukuInUse =
+        shizukuSupported &&
+            (screenControl.shizukuReady || (primaryBackend == "shizuku" && shizukuInstalled))
+    val portalInUse = primaryBackend == "portal" || settings.hasPortalToken
+    val advancedModeActive = shizukuInUse || portalInUse || accessibilityRoute == null
+
+    var showAdvanced by remember { mutableStateOf(false) }
+    var showPortalEditor by remember { mutableStateOf(false) }
+    var portalPortText by remember(settings.portalPort) { mutableStateOf(settings.portalPort.toString()) }
+    var portalTokenText by remember { mutableStateOf("") }
+
+    SectionLabel("שליטה במסך")
+
+    if (!advancedModeActive && accessibilityRoute != null) {
+        SurfaceGroup {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                RouteStatusRow(accessibilityRoute)
+                if (Build.VERSION.SDK_INT >= 30) {
+                    if (accessibilityRoute.health == ScreenRouteStatus.Health.READY) {
+                        FilledTonalButton(
+                            onClick = onOpenAccessibilitySettings,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            shape = MaterialTheme.shapes.small,
+                        ) {
+                            Text("הגדרות נגישות", style = MaterialTheme.typography.labelLarge)
+                        }
+                    } else {
+                        Button(
+                            onClick = onOpenAccessibilitySettings,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            shape = MaterialTheme.shapes.small,
+                        ) {
+                            Text("הפעל נגישות מובנית", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { showAdvanced = !showAdvanced }
+                            .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            "אפשרויות מתקדמות: Shizuku (מסך ברקע) / Portal",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            "לשליטה במסך נפרד ברקע, מצב נעול או שרת Portal מקומי",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(
+                        if (showAdvanced) KeyboardArrowUpIcon else KeyboardArrowDownIcon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                AnimatedVisibility(visible = showAdvanced) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Text(
+                            "עדיפות מסלול שליטה",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        SegmentedRow(
+                            options = listOf("accessibility" to "נגישות", "shizuku" to "Shizuku", "portal" to "Portal"),
+                            selected = primaryBackend,
+                            onSelect = onPreferredRouteChange,
+                        )
+                        if (shizukuSupported && shizukuRoute != null) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            RouteStatusRow(shizukuRoute)
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                FilledTonalButton(
+                                    onClick = onRequestShizuku,
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                    shape = MaterialTheme.shapes.small,
+                                ) {
+                                    Text("אשר Shizuku", style = MaterialTheme.typography.labelLarge)
+                                }
+                                FilledTonalButton(
+                                    onClick = onOpenShizuku,
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                    shape = MaterialTheme.shapes.small,
+                                ) {
+                                    Text("פתח Shizuku", style = MaterialTheme.typography.labelLarge)
+                                }
+                                if (shizukuInstalled) {
+                                    FilledTonalButton(
+                                        onClick = onRestartShizuku,
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                        shape = MaterialTheme.shapes.small,
+                                    ) {
+                                        Text("אתחל", style = MaterialTheme.typography.labelLarge)
+                                    }
+                                }
+                            }
+                        }
+                        if (portalRoute != null) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            RouteStatusRow(portalRoute)
+                            FilledTonalButton(
+                                onClick = { showPortalEditor = !showPortalEditor },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                                shape = MaterialTheme.shapes.small,
+                            ) {
+                                Text(
+                                    if (showPortalEditor) "סגור עורך Portal" else "הגדר Portal",
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                            }
+                            AnimatedVisibility(visible = showPortalEditor) {
+                                PortalEditorBlock(
+                                    portText = portalPortText,
+                                    onPortChange = { portalPortText = it },
+                                    tokenText = portalTokenText,
+                                    onTokenChange = { portalTokenText = it },
+                                    hasPortalToken = settings.hasPortalToken,
+                                    onRefreshRoutes = onRefreshRoutes,
+                                    onSave = {
+                                        val port = portalPortText.toIntOrNull()?.coerceIn(1, 65535) ?: settings.portalPort
+                                        onSavePortal(port, portalTokenText)
+                                        portalTokenText = ""
+                                        showPortalEditor = false
+                                        onRefreshRoutes()
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    if (accessibilityRoute != null || shizukuSupported) {
+        SegmentedRow(
+            options = listOf("shizuku" to "Shizuku", "accessibility" to "נגישות", "portal" to "Portal"),
+            selected = primaryBackend,
+            onSelect = onPreferredRouteChange,
+        )
+    }
+
+    AnimatedVisibility(visible = virtualDisplayAvailable) {
+        SurfaceGroup {
+            SettingSwitchRow(
+                title = "מסך ברקע כברירת מחדל",
+                subtitle = "כל שיחה תתחיל במסך נפרד. אפשר לעבור בין המסכים בקול בכל רגע.",
+                checked = settings.virtualDisplay,
+                onCheckedChange = onVirtualDisplayChange,
+            )
+        }
+    }
+
+    val visibleRoutes =
+        buildList {
+            if (accessibilityRoute != null) add(accessibilityRoute)
+            if (shizukuRoute != null && (shizukuInUse || showAdvanced)) add(shizukuRoute)
+            if (portalRoute != null && (portalInUse || showPortalEditor || showAdvanced || accessibilityRoute == null)) {
+                add(portalRoute)
+            }
+        }
+
+    SurfaceGroup {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            visibleRoutes.forEachIndexed { index, route ->
+                if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                RouteStatusRow(route)
+            }
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (Build.VERSION.SDK_INT >= 30) {
+                    FilledTonalButton(
+                        onClick = onOpenAccessibilitySettings,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        shape = MaterialTheme.shapes.small,
+                    ) {
+                        Text("הגדרות נגישות", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+                if (shizukuInUse) {
+                    if (!screenControl.shizukuReady) {
+                        FilledTonalButton(
+                            onClick = onRequestShizuku,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            shape = MaterialTheme.shapes.small,
+                        ) {
+                            Text("אשר Shizuku", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                    FilledTonalButton(
+                        onClick = onOpenShizuku,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        shape = MaterialTheme.shapes.small,
+                    ) {
+                        Text("פתח Shizuku", style = MaterialTheme.typography.labelLarge)
+                    }
+                    if (screenControl.shizukuReady || shizukuRoute?.health == ScreenRouteStatus.Health.ERROR) {
+                        FilledTonalButton(
+                            onClick = onRestartShizuku,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            shape = MaterialTheme.shapes.small,
+                        ) {
+                            Text("אתחל", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                } else if (shizukuSupported && showAdvanced) {
+                    FilledTonalButton(
+                        onClick = onRequestShizuku,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        shape = MaterialTheme.shapes.small,
+                    ) {
+                        Text("אשר Shizuku", style = MaterialTheme.typography.labelLarge)
+                    }
+                    FilledTonalButton(
+                        onClick = onOpenShizuku,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        shape = MaterialTheme.shapes.small,
+                    ) {
+                        Text("פתח Shizuku", style = MaterialTheme.typography.labelLarge)
+                    }
+                } else if (shizukuSupported) {
+                    TextButton(
+                        onClick = { showAdvanced = true },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text("הגדר Shizuku")
+                    }
+                }
+                if (portalInUse || showPortalEditor || accessibilityRoute == null) {
+                    FilledTonalButton(
+                        onClick = { showPortalEditor = !showPortalEditor },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        shape = MaterialTheme.shapes.small,
+                    ) {
+                        Text(
+                            if (showPortalEditor) "סגור Portal" else "הגדר Portal",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                } else {
+                    TextButton(
+                        onClick = { showPortalEditor = true },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text("הגדר Portal")
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = showPortalEditor) {
+                PortalEditorBlock(
+                    portText = portalPortText,
+                    onPortChange = { portalPortText = it },
+                    tokenText = portalTokenText,
+                    onTokenChange = { portalTokenText = it },
+                    hasPortalToken = settings.hasPortalToken,
+                    onRefreshRoutes = onRefreshRoutes,
+                    onSave = {
+                        val port = portalPortText.toIntOrNull()?.coerceIn(1, 65535) ?: settings.portalPort
+                        onSavePortal(port, portalTokenText)
+                        portalTokenText = ""
+                        showPortalEditor = false
+                        onRefreshRoutes()
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PortalEditorBlock(
+    portText: String,
+    onPortChange: (String) -> Unit,
+    tokenText: String,
+    onTokenChange: (String) -> Unit,
+    hasPortalToken: Boolean,
+    onRefreshRoutes: () -> Unit,
+    onSave: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Text(
+            "שרת Portal מקומי (127.0.0.1)",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedTextField(
+                value = portText,
+                onValueChange = { onPortChange(it.filter(Char::isDigit).take(5)) },
+                label = { Text("פורט") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.weight(0.35f),
+            )
+            OutlinedTextField(
+                value = tokenText,
+                onValueChange = onTokenChange,
+                label = { Text(if (hasPortalToken) "החלף אסימון" else "אסימון (Token)") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.weight(0.65f),
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            TextButton(onClick = onRefreshRoutes) { Text("בדוק") }
+            Button(
+                onClick = onSave,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("שמור Portal")
+            }
+        }
+    }
+}
+
+@Composable
+private fun GrantedPermissionBadge(label: String) {
+    val extra = LocalFreefallColors.current
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = extra.success.copy(alpha = 0.1f),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            LeadGlyph(LeadGlyphKind.FILLED, extra.success)
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompactGrantedRow(title: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+        GrantedPermissionBadge("מאושר")
+    }
+}
+
 @RequiresApi(37)
 @Composable
 private fun HeadsetPermissionRow() {
@@ -716,7 +1069,7 @@ private fun HeadsetPermissionRow() {
     var granted by remember { mutableStateOf(allowed()) }
     val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { granted = allowed() }
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f)) {
             Text("אוזניות Bluetooth", style = MaterialTheme.typography.titleMedium)
             Text(
@@ -729,7 +1082,11 @@ private fun HeadsetPermissionRow() {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        if (!granted) TextButton(onClick = { request.launch(permission) }) { Text("אפשר") }
+        if (!granted) {
+            TextButton(onClick = { request.launch(permission) }) { Text("אפשר") }
+        } else {
+            LeadGlyph(LeadGlyphKind.FILLED, LocalFreefallColors.current.success)
+        }
     }
 }
 
@@ -740,6 +1097,7 @@ private fun VoiceAssistantSettingsPage(
     screenControl: ScreenControlStatus,
     defaultAssistant: Boolean,
     microphoneGranted: Boolean,
+    shizukuSupported: Boolean,
     onRequestShizuku: () -> Unit,
     onRequestMicrophone: () -> Unit,
     onAllowLockedChange: (Boolean) -> Unit,
@@ -754,6 +1112,10 @@ private fun VoiceAssistantSettingsPage(
     onAssistantRetriggerInterruptChange: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
+    val virtualDisplayReady = virtualDisplaySupported && screenControl.shizukuReady
+    val shizukuInstalled = screenControl.isShizukuInstalled(shizukuSupported)
+    val showShizukuRow = shizukuSupported && (screenControl.shizukuReady || shizukuInstalled)
+
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -775,12 +1137,26 @@ private fun VoiceAssistantSettingsPage(
         SectionLabel("הגדרה והרשאות")
         SurfaceGroup {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    if (signedIn) "מחובר לחשבון ChatGPT" else "התחבר לחשבון ChatGPT מהמסך הראשי.",
-                    style = MaterialTheme.typography.titleMedium,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        if (signedIn) "מחובר לחשבון ChatGPT" else "התחבר לחשבון ChatGPT מהמסך הראשי.",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (signedIn) {
+                        LeadGlyph(LeadGlyphKind.FILLED, LocalFreefallColors.current.success)
+                    }
+                }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                     Column(Modifier.weight(1f)) {
                         Text("מיקרופון", style = MaterialTheme.typography.titleMedium)
                         Text(
@@ -789,36 +1165,16 @@ private fun VoiceAssistantSettingsPage(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    if (!microphoneGranted) TextButton(onClick = onRequestMicrophone) { Text("אפשר") }
+                    if (!microphoneGranted) {
+                        TextButton(onClick = onRequestMicrophone) { Text("אפשר") }
+                    } else {
+                        LeadGlyph(LeadGlyphKind.FILLED, LocalFreefallColors.current.success)
+                    }
                 }
                 if (Build.VERSION.SDK_INT >= 37) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     HeadsetPermissionRow()
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Shizuku", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            screenControl.shizukuAccess?.let(::hebrewStatusText) ?: "בודק זמינות…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (virtualDisplaySupported && !screenControl.shizukuReady) {
-                        TextButton(onClick = onRequestShizuku) { Text("הגדר") }
-                    }
-                }
-                Text("תצוגה וירטואלית (מסך ברקע)", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    when {
-                        !virtualDisplaySupported -> "נדרש אנדרואיד 13 ומעלה עם Shizuku."
-                        !screenControl.shizukuReady -> "הפעל את Shizuku ואשר את צנחן."
-                        else -> screenControl.virtualDisplayStatus?.let(::hebrewStatusText) ?: "נבדק אוטומטית בהפעלת סשן."
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
@@ -828,35 +1184,87 @@ private fun VoiceAssistantSettingsPage(
                     Column(Modifier.weight(1f)) {
                         Text("עוזר דיגיטלי ברירת מחדל", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            if (defaultAssistant) "צנחן מוגדר כעוזר ברירת המחדל שלך." else "בחר בצנחן כדי להפעיל ממחוות העוזר.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    TextButton(onClick = { context.openAssistantSettings() }) { Text("בחר") }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("גישה להתראות", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            if (canReadNotifications) {
-                                "מאושר. פתיחת רשימת ההתראות במסך הווירטואלי חושפת את תוכנן ל-Skydive."
+                            if (defaultAssistant) {
+                                "צנחן מוגדר כעוזר ברירת המחדל שלך."
                             } else {
-                                "אפשר לצנחן לקרוא, לפתוח ולנקות התראות במסך הרקע."
+                                "בחר בצנחן כדי להפעיל ממחוות העוזר."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    if (!canReadNotifications) {
-                        TextButton(onClick = { context.openNotificationListenerSettings() }) { Text("אפשר") }
-                    } else {
+                    if (defaultAssistant) {
                         LeadGlyph(LeadGlyphKind.FILLED, LocalFreefallColors.current.success)
+                    }
+                    TextButton(onClick = { context.openAssistantSettings() }) {
+                        Text(if (defaultAssistant) "שנה" else "בחר")
+                    }
+                }
+                if (showShizukuRow) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Shizuku", style = MaterialTheme.typography.titleMedium)
+                            val shizukuSubtitle =
+                                if (screenControl.shizukuReady) {
+                                    screenControl.shizukuAccess?.let(::hebrewStatusText) ?: "Shizuku פעיל ומאושר לצנחן."
+                                } else {
+                                    val base = screenControl.shizukuAccess?.let(::hebrewStatusText) ?: "בודק זמינות…"
+                                    "$base (אופציונלי למסך ברקע ומכשיר נעול)"
+                                }
+                            Text(
+                                shizukuSubtitle,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (!screenControl.shizukuReady) {
+                            TextButton(onClick = onRequestShizuku) { Text("הגדר") }
+                        } else {
+                            LeadGlyph(LeadGlyphKind.FILLED, LocalFreefallColors.current.success)
+                        }
+                    }
+                }
+                AnimatedVisibility(visible = virtualDisplayReady) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("תצוגה וירטואלית (מסך ברקע)", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                screenControl.virtualDisplayStatus?.let(::hebrewStatusText)
+                                    ?: "נבדק אוטומטית בהפעלת סשן.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("גישה להתראות", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    if (canReadNotifications) {
+                                        "מאושר. פתיחת רשימת ההתראות במסך הווירטואלי חושפת את תוכנן ל-Skydive."
+                                    } else {
+                                        "אפשר לצנחן לקרוא, לפתוח ולנקות התראות במסך הרקע."
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (!canReadNotifications) {
+                                TextButton(onClick = { context.openNotificationListenerSettings() }) { Text("אפשר") }
+                            } else {
+                                LeadGlyph(LeadGlyphKind.FILLED, LocalFreefallColors.current.success)
+                            }
+                        }
                     }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -890,37 +1298,58 @@ private fun VoiceAssistantSettingsPage(
         SectionLabel("הפעלה והקראה קולית")
         SurfaceGroup {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (virtualDisplaySupported) {
-                    SettingSwitchRow(
-                        title = "מסך ברקע ללא ידיים",
-                        subtitle =
-                            "מפעיל ממחוות העוזר ישירות על מסך פרטי ברקע עם מיקרופון והקראה קולית. " +
-                                "כשזה כבוי, מחוות העוזר פועלת על המסך שלך ועדיין אפשר לעבור לרקע בפקודה קולית.",
-                        checked = settings.assistantHandsFree,
-                        onCheckedChange = onAssistantHandsFreeChange,
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    SettingSwitchRow(
-                        title = "אפשר שימוש כשהמסך נעול",
-                        subtitle =
-                            "כל מי שיפעיל את צנחן יוכל להשתמש באפליקציות המחוברות ולשמוע תשובות בלי לפתוח נעילה.",
-                        checked = settings.allowLockedAssistant,
-                        onCheckedChange = onAllowLockedChange,
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    SettingSwitchRow(
-                        title = "שתף תקציר התראות",
-                        subtitle =
-                            "שולח עד 10 התראות אחרונות ל-Skydive בתחילת כל סשן במסך ברקע.",
-                        checked = settings.shareNotificationSummary,
-                        onCheckedChange = onNotificationSummaryChange,
+                AnimatedVisibility(visible = virtualDisplayReady) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        SettingSwitchRow(
+                            title = "מסך ברקע ללא ידיים",
+                            subtitle =
+                                "מפעיל ממחוות העוזר ישירות על מסך פרטי ברקע עם מיקרופון והקראה קולית. " +
+                                    "כשזה כבוי, מחוות העוזר פועלת על המסך שלך ועדיין אפשר לעבור לרקע בפקודה קולית.",
+                            checked = settings.assistantHandsFree,
+                            onCheckedChange = onAssistantHandsFreeChange,
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        SettingSwitchRow(
+                            title = "אפשר שימוש כשהמסך נעול",
+                            subtitle =
+                                "כל מי שיפעיל את צנחן יוכל להשתמש באפליקציות המחוברות ולשמוע תשובות בלי לפתוח נעילה.",
+                            checked = settings.allowLockedAssistant,
+                            onCheckedChange = onAllowLockedChange,
+                        )
+                        AnimatedVisibility(visible = canReadNotifications) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                SettingSwitchRow(
+                                    title = "שתף תקציר התראות",
+                                    subtitle =
+                                        "שולח עד 10 התראות אחרונות ל-Skydive בתחילת כל סשן במסך ברקע.",
+                                    checked = settings.shareNotificationSummary,
+                                    onCheckedChange = onNotificationSummaryChange,
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+                }
+                if (!virtualDisplayReady && virtualDisplaySupported) {
+                    Text(
+                        text = "מצב מסך ברקע, שימוש כשהמסך נעול ותקציר התראות זמינים כשמחברים את Shizuku.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("הקראת תשובות (TTS) על המסך הראשי", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "במסך ברקע התשובות תמיד מוקראות בקול. במצב רכב (Android Auto) נעשה שימוש בערוץ הניווט כדי שלא יושתק.",
+                        if (virtualDisplayReady) "הקראת תשובות (TTS) על המסך הראשי" else "הקראת תשובות בקול (TTS)",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        if (virtualDisplayReady) {
+                            "במסך ברקע התשובות תמיד מוקראות בקול. במצב רכב (Android Auto) נעשה שימוש בערוץ הניווט כדי שלא יושתק."
+                        } else {
+                            "קובע מתי צנחן יקריא תשובות בקול. במצב רכב (Android Auto) נעשה שימוש בערוץ הניווט כדי שלא יושתק."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -933,16 +1362,20 @@ private fun VoiceAssistantSettingsPage(
             }
         }
 
-        // 3. Interrupting
-        SectionLabel("עצירה באמצע")
-        SurfaceGroup {
-            SettingSwitchRow(
-                title = "מחוות העוזר קוטעת פעולה",
-                subtitle =
-                    "לחיצה נוספת על מחוות העוזר עוצרת דיבור ופעולות ממתינות ומתחילה בקשה חדשה.",
-                checked = settings.assistantRetriggerInterrupt,
-                onCheckedChange = onAssistantRetriggerInterruptChange,
-            )
+        // 3. Interrupting (relevant only when Tzanhan is the default assistant)
+        AnimatedVisibility(visible = defaultAssistant) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SectionLabel("עצירה באמצע")
+                SurfaceGroup {
+                    SettingSwitchRow(
+                        title = "מחוות העוזר קוטעת פעולה",
+                        subtitle =
+                            "לחיצה נוספת על מחוות העוזר עוצרת דיבור ופעולות ממתינות ומתחילה בקשה חדשה.",
+                        checked = settings.assistantRetriggerInterrupt,
+                        onCheckedChange = onAssistantRetriggerInterruptChange,
+                    )
+                }
+            }
         }
         Spacer(Modifier.height(8.dp))
     }

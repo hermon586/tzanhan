@@ -24,7 +24,7 @@ class ChatGptLoginTest {
         """.trimIndent()
     private val token = "aGVhZGVy.${claims.encodeUtf8().base64Url()}.c2ln"
     private val sent = mutableMapOf<String, String>()
-    private var pendingPolls = 2
+    private var pendingPolls = 1
     private var unreachablePolls = 0
     private var tokenPolls = 0
 
@@ -81,14 +81,17 @@ class ChatGptLoginTest {
     ) = ChatGptLogin(client, "https://auth.test", StandardTestDispatcher(scheduler))
 
     @Test
-    fun `an approved code is exchanged for tokens that name the account`() =
+    fun `an approved code survives transient poll errors and exchanges for account tokens`() =
         runTest {
+            unreachablePolls = 2
+            pendingPolls = 1
             val login = login(client(), testScheduler)
             val code = login.requestCode()
             assertEquals("BB4Z-SVECM", code.userCode)
             assertEquals("https://auth.test/codex/device", code.verificationUrl)
 
             val tokens = login.awaitApproval(code)
+            assertEquals(4, tokenPolls)
             assertEquals("acct-1", tokens.accountId)
             assertEquals("pro", tokens.plan)
             assertEquals("freefall@example.test", tokens.email)
@@ -113,18 +116,6 @@ class ChatGptLoginTest {
             val refreshed = login.refresh(previous)
             assertEquals("refresh-1", refreshed.refreshToken)
             assertEquals(token, refreshed.accessToken)
-        }
-
-    @Test
-    fun `a poll that cannot reach the account keeps waiting for approval`() =
-        runTest {
-            unreachablePolls = 2
-            pendingPolls = 1
-            val login = login(client(), testScheduler)
-            val code = login.requestCode()
-            val tokens = login.awaitApproval(code)
-            assertEquals("acct-1", tokens.accountId)
-            assertEquals(4, tokenPolls)
         }
 
     @Test

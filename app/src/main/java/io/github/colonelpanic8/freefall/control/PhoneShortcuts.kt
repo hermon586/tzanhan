@@ -15,6 +15,9 @@ import io.github.colonelpanic8.freefall.skydive.SkydiveRejected
 import kotlin.math.roundToInt
 
 internal object PhoneShortcuts {
+    @Volatile
+    private var cachedTorchCameraId: String? = null
+
     fun navigate(
         context: Context,
         destination: String,
@@ -163,20 +166,33 @@ internal object PhoneShortcuts {
     ): String {
         val manager = context.getSystemService(CameraManager::class.java) ?: throw SkydiveRejected("flashlight unavailable")
         val cameraId =
-            runCatching {
-                manager.cameraIdList.firstOrNull { id ->
-                    val chars = manager.getCameraCharacteristics(id)
-                    chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true &&
-                        chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
-                } ?: manager.cameraIdList.firstOrNull { id ->
-                    manager.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-                }
-            }.getOrNull() ?: throw SkydiveRejected("no flashlight found")
+            cachedTorchCameraId ?: findTorchCameraId(manager)?.also { cachedTorchCameraId = it }
+                ?: throw SkydiveRejected("no flashlight found")
         if (!current()) throw SkydiveRejected("cancelled")
-        val ok = runCatching { manager.setTorchMode(cameraId, enabled) }.isSuccess
+        val ok =
+            runCatching { manager.setTorchMode(cameraId, enabled) }.isSuccess ||
+                run {
+                    cachedTorchCameraId = null
+                    val freshId = findTorchCameraId(manager)?.also { cachedTorchCameraId = it } ?: return@run false
+                    freshId != cameraId && runCatching { manager.setTorchMode(freshId, enabled) }.isSuccess
+                }
         if (!ok) throw SkydiveRejected("could not change flashlight state")
         return if (enabled) "Flashlight turned on" else "Flashlight turned off"
     }
+
+    private fun findTorchCameraId(manager: CameraManager): String? =
+        runCatching {
+            var fallback: String? = null
+            for (id in manager.cameraIdList) {
+                val chars = manager.getCameraCharacteristics(id)
+                if (chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) != true) continue
+                if (chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK) {
+                    return@runCatching id
+                }
+                if (fallback == null) fallback = id
+            }
+            fallback
+        }.getOrNull()
 
     fun adjustVolume(
         context: Context,

@@ -57,6 +57,23 @@ class FreefallService : Service() {
     private var ownerStart = 0
     private var lastContent: NotificationSnapshot? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private val notificationManager: NotificationManager by lazy {
+        checkNotNull(getSystemService(NotificationManager::class.java))
+    }
+    private val openPendingIntent: PendingIntent by lazy {
+        PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+    }
+    private var cachedActionOwner = Long.MIN_VALUE
+    private var endPendingIntent: PendingIntent? = null
+    private var toggleMicPendingIntent: PendingIntent? = null
+    private var interruptPendingIntent: PendingIntent? = null
     private val host get() = application as? FreefallServiceHost
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -104,6 +121,7 @@ class FreefallService : Service() {
     private fun refresh() {
         val currentHost = host ?: return
         if (owner != gate.current?.id || !currentHost.isSessionActive()) {
+            releaseWakeLock()
             if (gate.canStop) stopCoverage()
             return
         }
@@ -114,8 +132,7 @@ class FreefallService : Service() {
             if (wantedMic != requestedMicrophone) {
                 bind(buildNotification(content), coverage, wantedMic)
             } else if (content != lastContent) {
-                getSystemService(NotificationManager::class.java)
-                    .notify(NOTIFICATION_ID, buildNotification(content))
+                notificationManager.notify(NOTIFICATION_ID, buildNotification(content))
             }
             lastContent = content
         } catch (error: RuntimeException) {
@@ -185,18 +202,15 @@ class FreefallService : Service() {
         gate.current?.takeIf { it.id == owner }?.binding = ServiceBinding(mode, boundMicrophone)
     }
 
-    private fun buildNotification(snapshot: NotificationSnapshot): Notification {
-        val openIntent =
-            PendingIntent.getActivity(
-                this,
-                0,
-                Intent(this, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                },
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
+    private fun actionIntent(actionName: String): PendingIntent {
+        if (cachedActionOwner != owner) {
+            cachedActionOwner = owner
+            endPendingIntent = null
+            toggleMicPendingIntent = null
+            interruptPendingIntent = null
+        }
 
-        fun actionIntent(actionName: String): PendingIntent =
+        fun create(): PendingIntent =
             PendingIntent.getService(
                 this,
                 owner.hashCode(),
@@ -206,6 +220,16 @@ class FreefallService : Service() {
                 },
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
+        return when (actionName) {
+            ACTION_END -> endPendingIntent ?: create().also { endPendingIntent = it }
+            ACTION_TOGGLE_MIC -> toggleMicPendingIntent ?: create().also { toggleMicPendingIntent = it }
+            ACTION_INTERRUPT -> interruptPendingIntent ?: create().also { interruptPendingIntent = it }
+            else -> create()
+        }
+    }
+
+    private fun buildNotification(snapshot: NotificationSnapshot): Notification {
+        val openIntent = openPendingIntent
         val builder =
             NotificationCompat
                 .Builder(this, CHANNEL_ID)

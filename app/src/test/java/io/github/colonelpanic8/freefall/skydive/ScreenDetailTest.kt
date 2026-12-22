@@ -7,7 +7,7 @@ import java.nio.ByteBuffer
 
 class ScreenDetailTest {
     @Test
-    fun `contrast stays local in screen coordinates after the padded video buffer is released`() {
+    fun `contrast stays local in screen coordinates after buffer release and ignores gentle shading`() {
         val display = SkydiveDisplay(128, 80, 320, 240)
         val stride = 144
         val offset = 11
@@ -24,12 +24,9 @@ class ScreenDetailTest {
         assertEquals(0, detail.count(0, 0, 190, 240))
         assertEquals(0, detail.count(190, 190, 320, 240))
         assertEquals(detail.count(190, 55, 300, 190), detail.count(0, 0, 320, 240))
-    }
 
-    @Test
-    fun `gentle shading does not count as text`() {
-        val display = SkydiveDisplay(160, 240, 1008, 2244)
+        val portrait = SkydiveDisplay(160, 240, 1008, 2244)
         val gradient = ByteArray(160 * 240) { i -> (i / 160).toByte() }
-        assertEquals(0, ScreenDetail(display, ByteBuffer.wrap(gradient), 160).count(0, 0, 1008, 2244))
+        assertEquals(0, ScreenDetail(portrait, ByteBuffer.wrap(gradient), 160).count(0, 0, 1008, 2244))
     }
 }

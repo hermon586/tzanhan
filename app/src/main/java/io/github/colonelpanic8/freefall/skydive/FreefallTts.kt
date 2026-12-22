@@ -27,18 +27,22 @@ internal fun isCarModeActive(context: Context): Boolean {
     return uiMode.currentModeType == Configuration.UI_MODE_TYPE_CAR
 }
 
+@RequiresApi(26)
+private object TtsAudioAttributesApi26 {
+    val assistantSpeech: AudioAttributes =
+        AudioAttributes
+            .Builder()
+            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+}
+
 internal fun isBluetoothOrCarAudioActive(context: Context): Boolean {
     if (isCarModeActive(context)) return true
     val manager = context.getSystemService(AudioManager::class.java) ?: return false
     val outputs =
         if (Build.VERSION.SDK_INT >= 33) {
-            val attrs =
-                AudioAttributes
-                    .Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            runCatching { manager.getAudioDevicesForAttributes(attrs) }
+            runCatching { manager.getAudioDevicesForAttributes(TtsAudioAttributesApi26.assistantSpeech) }
                 .getOrNull()
                 ?.takeIf { it.isNotEmpty() }
                 ?.toTypedArray()
@@ -83,7 +87,7 @@ internal fun selectSpeechLocale(
     }
     return when {
         hasHebrew -> HEBREW_SPEECH_LOCALE
-        hasLatin && defaultLocale.language in setOf("he", "iw") -> Locale.US
+        hasLatin && (defaultLocale.language == "he" || defaultLocale.language == "iw") -> Locale.US
         else -> defaultLocale
     }
 }
@@ -120,6 +124,7 @@ internal class FreefallTts(
     private var latest: String? = null
     private var defaultLocale: Locale = Locale.getDefault()
     private var activeLocale: Locale? = null
+    private var activeAttributes: AudioAttributes? = null
     private val focus = AudioFocusLease(::requestAudioFocus)
     private val playback =
         SpeechPlayback(scope, { withEngine { stop() } }) { speaking ->
@@ -153,7 +158,7 @@ internal class FreefallTts(
 
     @MainThread
     fun speak(rawText: String) {
-        val text = rawText.replace(Regex("\\s+"), " ").trim()
+        val text = rawText.replace(WHITESPACE_REGEX, " ").trim()
         if (closed || text.isEmpty() || (latest == text && activeId != null)) return
         latest = text
         if (ready) {
@@ -238,13 +243,15 @@ internal class FreefallTts(
 
     private fun initialize(status: Int) {
         val current = engine ?: return
-        if (status != TextToSpeech.SUCCESS || current.setAudioAttributes(attributes) != TextToSpeech.SUCCESS) {
+        val initialAttributes = attributes
+        if (status != TextToSpeech.SUCCESS || current.setAudioAttributes(initialAttributes) != TextToSpeech.SUCCESS) {
             Log.w(TAG, "TTS unavailable")
             withEngine { shutdown() }
             engine = null
             latest = null
             return
         }
+        activeAttributes = initialAttributes
         current.setOnUtteranceProgressListener(
             object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) = Unit
@@ -298,7 +305,11 @@ internal class FreefallTts(
     private fun play(text: String) {
         playback.start(text.length) { id ->
             val current = engine ?: return@start false
-            withEngine { setAudioAttributes(attributes) }
+            val nextAttributes = attributes
+            if (nextAttributes != activeAttributes) {
+                withEngine { setAudioAttributes(nextAttributes) }
+                activeAttributes = nextAttributes
+            }
             applyLocale(current, text)
             runCatching { current.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.SUCCESS }
                 .getOrDefault(false)
@@ -307,5 +318,6 @@ internal class FreefallTts(
 
     private companion object {
         const val TAG = "FreefallTts"
+        val WHITESPACE_REGEX = Regex("\\s+")
     }
 }

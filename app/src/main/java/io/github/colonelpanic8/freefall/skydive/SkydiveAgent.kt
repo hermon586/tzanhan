@@ -370,7 +370,9 @@ class SkydiveAgent(
                 put("type", type)
                 fields()
             }.toString()
-        if (event.toByteArray().size > 65536) throw SkydiveFailure("The Skydive message exceeded its 64 KiB protocol limit.")
+        if (event.length > 16_384 && event.toByteArray().size > 65536) {
+            throw SkydiveFailure("The Skydive message exceeded its 64 KiB protocol limit.")
+        }
         if (!session.send(event)) throw SkydiveDisconnected()
         return eventId
     }
@@ -751,7 +753,7 @@ class SkydiveAgent(
     }
 
     private fun spoken(text: String?) {
-        val line = text?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val line = text?.replace(WHITESPACE, " ")?.trim()?.takeIf { it.isNotEmpty() } ?: return
         progress(SessionPhase.LISTENING, if (line.length > SPOKEN_LIMIT) line.take(SPOKEN_LIMIT - 1) + "…" else line)
     }
 
@@ -763,5 +765,6 @@ class SkydiveAgent(
         const val SHUTDOWN_TIMEOUT_MILLIS = 3_000L
         val POINTER_COMMANDS = setOf("computer.click", "computer.scroll", "computer.drag", "computer.release")
         val CODE = Regex("[A-Za-z0-9_.:-]{1,64}")
+        val WHITESPACE = Regex("\\s+")
     }
 }

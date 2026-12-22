@@ -104,7 +104,8 @@ internal class SkydiveInkOverlay(
     }
 
     fun refreshLayout() {
-        view?.requestLayout()
+        val layer = view ?: return
+        if (layer.hasLabels) layer.requestLayout()
     }
 
     private fun open(): InkView? {
@@ -200,6 +201,12 @@ internal class SkydiveInkOverlay(
         private val feedbacks = mutableListOf<ActiveFeedback>()
         private val room = Rect()
         private val hudLocalRect = Rect()
+        private val arcRect = RectF()
+        private val strokePath = Path()
+        private val clearXfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+        private val labelMediumTypeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        private val labelBoldTypeface = Typeface.create("sans-serif", Typeface.BOLD)
+        private val staticInvalidate = Runnable { invalidate() }
         private var safe = Insets.NONE
         private val margin = dp(8)
         private var hasStrokes = false
@@ -208,6 +215,7 @@ internal class SkydiveInkOverlay(
         private val fadePaint = Paint()
 
         val hasMarks: Boolean get() = hasStrokes || labels.isNotEmpty()
+        val hasLabels: Boolean get() = labels.isNotEmpty()
 
         fun setMarksVisible(visible: Boolean) {
             showMarks = visible
@@ -331,10 +339,12 @@ internal class SkydiveInkOverlay(
             top: Int,
             bottom: Int,
         ) {
+            val hasHud = hudBox != null && !hudBox.isEmpty
+            if (placed == 0 && !hasHud) return
             val obstacles =
                 buildList {
                     for (i in 0 until placed) add(labels[i].box)
-                    if (hudBox != null && !hudBox.isEmpty) add(hudBox)
+                    if (hasHud) add(checkNotNull(hudBox))
                 }
 
             fun overlaps() = obstacles.any { Rect.intersects(it, box) }
@@ -371,7 +381,7 @@ internal class SkydiveInkOverlay(
                         remaining
                     }
                 } ?: 1f
-            if (showMarks && image.isInitialized() && fadeAlpha > 0f) {
+            if (showMarks && hasStrokes && image.isInitialized() && fadeAlpha > 0f) {
                 fadePaint.alpha = (fadeAlpha * 255f).roundToInt().coerceIn(0, 255)
                 canvas.withTranslation(-position[0].toFloat(), -position[1].toFloat()) {
                     scale(scaleXpx, scaleYpx)
@@ -379,8 +389,13 @@ internal class SkydiveInkOverlay(
                 }
             }
             if (showMarks && fadeAlpha > 0f) drawLeaders(canvas, fadeAlpha)
-            if (drawFeedbacks(canvas) || needsFrame) {
+            val feedbackNextDelay = drawFeedbacks(canvas)
+            if (needsFrame || feedbackNextDelay == 0L) {
+                removeCallbacks(staticInvalidate)
                 postInvalidateOnAnimation()
+            } else if (feedbackNextDelay > 0L) {
+                removeCallbacks(staticInvalidate)
+                postDelayed(staticInvalidate, feedbackNextDelay)
             }
         }
 
@@ -410,77 +425,92 @@ internal class SkydiveInkOverlay(
             }
         }
 
-        private fun drawFeedbacks(canvas: Canvas): Boolean {
-            if (feedbacks.isEmpty()) return false
+        /** Returns -1 if no feedback remains, 0 to animate next vsync, or a positive delay ms for static-only feedback. */
+        private fun drawFeedbacks(canvas: Canvas): Long {
+            if (feedbacks.isEmpty()) return -1L
             val now = SystemClock.uptimeMillis()
             val iterator = feedbacks.iterator()
-            var anyAlive = false
+            var anyAnimated = false
+            var minStaticRemaining = Long.MAX_VALUE
             while (iterator.hasNext()) {
                 val item = iterator.next()
                 val elapsed = now - item.startedMs
                 val alive =
                     if (item.staticMode) {
-                        drawStaticFeedback(canvas, item.visual, elapsed)
+                        val remaining = STATIC_FEEDBACK_MS - elapsed
+                        if (remaining > 0L) {
+                            drawStaticFeedback(canvas, item.visual)
+                            if (remaining < minStaticRemaining) minStaticRemaining = remaining
+                            true
+                        } else {
+                            false
+                        }
                     } else {
-                        when (val visual = item.visual) {
-                            is InputVisual.Tap -> {
-                                if (visual.longPress) {
-                                    drawLongPress(canvas, visual, elapsed)
-                                } else {
-                                    drawTapRipple(canvas, visual.at.x.toFloat(), visual.at.y.toFloat(), elapsed)
+                        val stillRunning =
+                            when (val visual = item.visual) {
+                                is InputVisual.Tap -> {
+                                    if (visual.longPress) {
+                                        drawLongPress(canvas, visual, elapsed)
+                                    } else {
+                                        drawTapRipple(canvas, visual.at.x.toFloat(), visual.at.y.toFloat(), elapsed)
+                                    }
+                                }
+
+                                is InputVisual.Swipe -> {
+                                    drawSwipe(canvas, visual, elapsed)
+                                }
+
+                                is InputVisual.Pinch -> {
+                                    drawPinch(canvas, visual, elapsed)
                                 }
                             }
-
-                            is InputVisual.Swipe -> {
-                                drawSwipe(canvas, visual, elapsed)
-                            }
-
-                            is InputVisual.Pinch -> {
-                                drawPinch(canvas, visual, elapsed)
-                            }
-                        }
+                        if (stillRunning) anyAnimated = true
+                        stillRunning
                     }
-                if (alive) anyAlive = true else iterator.remove()
+                if (!alive) iterator.remove()
             }
-            return anyAlive
+            return when {
+                anyAnimated -> 0L
+                minStaticRemaining != Long.MAX_VALUE -> minStaticRemaining
+                else -> -1L
+            }
         }
 
         private fun drawStaticFeedback(
             canvas: Canvas,
             visual: InputVisual,
-            elapsed: Long,
-        ): Boolean {
-            if (elapsed >= 300L) return false
-            val points =
-                when (visual) {
-                    is InputVisual.Tap -> {
-                        listOf(visual.at.x.toFloat() to visual.at.y.toFloat())
-                    }
-
-                    is InputVisual.Swipe -> {
-                        listOf(visual.end.x.toFloat() to visual.end.y.toFloat())
-                    }
-
-                    is InputVisual.Pinch -> {
-                        listOf(
-                            visual.endA.x.toFloat() to visual.endA.y.toFloat(),
-                            visual.endB.x.toFloat() to visual.endB.y.toFloat(),
-                        )
-                    }
-                }
+        ) {
             feedbackPaint.shader = null
-            for ((sx, sy) in points) {
-                val x = sx - position[0]
-                val y = sy - position[1]
-                feedbackPaint.style = Paint.Style.STROKE
-                feedbackPaint.strokeWidth = dpF(3f)
-                feedbackPaint.color = OverlayPalette.FEEDBACK_RING
-                canvas.drawCircle(x, y, dpF(20f), feedbackPaint)
-                feedbackPaint.style = Paint.Style.FILL
-                feedbackPaint.color = OverlayPalette.FEEDBACK_DOT
-                canvas.drawCircle(x, y, dpF(7f), feedbackPaint)
+            when (visual) {
+                is InputVisual.Tap -> {
+                    drawStaticMarker(canvas, visual.at.x.toFloat(), visual.at.y.toFloat())
+                }
+
+                is InputVisual.Swipe -> {
+                    drawStaticMarker(canvas, visual.end.x.toFloat(), visual.end.y.toFloat())
+                }
+
+                is InputVisual.Pinch -> {
+                    drawStaticMarker(canvas, visual.endA.x.toFloat(), visual.endA.y.toFloat())
+                    drawStaticMarker(canvas, visual.endB.x.toFloat(), visual.endB.y.toFloat())
+                }
             }
-            return true
+        }
+
+        private fun drawStaticMarker(
+            canvas: Canvas,
+            screenX: Float,
+            screenY: Float,
+        ) {
+            val x = screenX - position[0]
+            val y = screenY - position[1]
+            feedbackPaint.style = Paint.Style.STROKE
+            feedbackPaint.strokeWidth = dpF(3f)
+            feedbackPaint.color = OverlayPalette.FEEDBACK_RING
+            canvas.drawCircle(x, y, dpF(20f), feedbackPaint)
+            feedbackPaint.style = Paint.Style.FILL
+            feedbackPaint.color = OverlayPalette.FEEDBACK_DOT
+            canvas.drawCircle(x, y, dpF(7f), feedbackPaint)
         }
 
         private fun drawTapRipple(
@@ -535,7 +565,8 @@ internal class SkydiveInkOverlay(
                 feedbackPaint.style = Paint.Style.STROKE
                 feedbackPaint.strokeWidth = dpF(3f)
                 feedbackPaint.color = ColorUtils.setAlphaComponent(OverlayPalette.FEEDBACK_RING, 230)
-                canvas.drawArc(RectF(x - radius, y - radius, x + radius, y + radius), -90f, sweep, false, feedbackPaint)
+                arcRect.set(x - radius, y - radius, x + radius, y + radius)
+                canvas.drawArc(arcRect, -90f, sweep, false, feedbackPaint)
                 feedbackPaint.style = Paint.Style.FILL
                 feedbackPaint.color = OverlayPalette.FEEDBACK_DOT
                 canvas.drawCircle(x, y, dpF(7f), feedbackPaint)
@@ -553,8 +584,26 @@ internal class SkydiveInkOverlay(
             pinch: InputVisual.Pinch,
             elapsed: Long,
         ): Boolean {
-            val a = drawSwipe(canvas, InputVisual.Swipe(pinch.startA, pinch.endA, pinch.durationMs), elapsed)
-            val b = drawSwipe(canvas, InputVisual.Swipe(pinch.startB, pinch.endB, pinch.durationMs), elapsed)
+            val a =
+                drawSwipeSegment(
+                    canvas,
+                    pinch.startA.x.toFloat(),
+                    pinch.startA.y.toFloat(),
+                    pinch.endA.x.toFloat(),
+                    pinch.endA.y.toFloat(),
+                    pinch.durationMs,
+                    elapsed,
+                )
+            val b =
+                drawSwipeSegment(
+                    canvas,
+                    pinch.startB.x.toFloat(),
+                    pinch.startB.y.toFloat(),
+                    pinch.endB.x.toFloat(),
+                    pinch.endB.y.toFloat(),
+                    pinch.durationMs,
+                    elapsed,
+                )
             return a || b
         }
 
@@ -562,14 +611,33 @@ internal class SkydiveInkOverlay(
             canvas: Canvas,
             swipe: InputVisual.Swipe,
             elapsed: Long,
+        ): Boolean =
+            drawSwipeSegment(
+                canvas,
+                swipe.start.x.toFloat(),
+                swipe.start.y.toFloat(),
+                swipe.end.x.toFloat(),
+                swipe.end.y.toFloat(),
+                swipe.durationMs,
+                elapsed,
+            )
+
+        private fun drawSwipeSegment(
+            canvas: Canvas,
+            startX: Float,
+            startY: Float,
+            endX: Float,
+            endY: Float,
+            durationMs: Int,
+            elapsed: Long,
         ): Boolean {
-            val moveMs = swipe.durationMs.toLong().coerceAtLeast(180L)
+            val moveMs = durationMs.toLong().coerceAtLeast(180L)
             val fadeMs = 360L
             if (elapsed >= moveMs + fadeMs) return false
-            val x0 = swipe.start.x.toFloat() - position[0]
-            val y0 = swipe.start.y.toFloat() - position[1]
-            val x1 = swipe.end.x.toFloat() - position[0]
-            val y1 = swipe.end.y.toFloat() - position[1]
+            val x0 = startX - position[0]
+            val y0 = startY - position[1]
+            val x1 = endX - position[0]
+            val y1 = endY - position[1]
             val moveT = (elapsed.toFloat() / moveMs).coerceIn(0f, 1f)
             val cx = x0 + (x1 - x0) * moveT
             val cy = y0 + (y1 - y0) * moveT
@@ -599,7 +667,7 @@ internal class SkydiveInkOverlay(
             feedbackPaint.color = ColorUtils.setAlphaComponent(Color.WHITE, headAlpha)
             canvas.drawCircle(cx, cy, headRadius, feedbackPaint)
             if (elapsed > moveMs) {
-                drawTapRipple(canvas, swipe.end.x.toFloat(), swipe.end.y.toFloat(), elapsed - moveMs)
+                drawTapRipple(canvas, endX, endY, elapsed - moveMs)
             }
             return true
         }
@@ -614,21 +682,21 @@ internal class SkydiveInkOverlay(
                 renderLabel(checkNotNull(mark.label), first, mark.size, color)
                 return
             }
-            val path = Path()
+            strokePath.rewind()
             paint.color = color
-            paint.xfermode = if (mark.erase) PorterDuffXfermode(PorterDuff.Mode.CLEAR) else null
+            paint.xfermode = if (mark.erase) clearXfermode else null
             if (mark.points.size == 1) {
                 paint.style = Paint.Style.FILL
-                path.addCircle(first.x, first.y, mark.size / 2, Path.Direction.CW)
+                strokePath.addCircle(first.x, first.y, mark.size / 2, Path.Direction.CW)
             } else {
                 paint.strokeWidth = mark.size
                 paint.style = Paint.Style.STROKE
-                path.moveTo(first.x, first.y)
-                for (i in 1 until mark.points.size) path.lineTo(mark.points[i].x, mark.points[i].y)
+                strokePath.moveTo(first.x, first.y)
+                for (i in 1 until mark.points.size) strokePath.lineTo(mark.points[i].x, mark.points[i].y)
             }
-            ink.drawPath(path, paint)
+            ink.drawPath(strokePath, paint)
             if (!mark.erase) hasStrokes = true
-            if (mark.erase && labels.isNotEmpty()) eraseLabels(path)
+            if (mark.erase && labels.isNotEmpty()) eraseLabels(strokePath)
             paint.xfermode = null
             invalidate()
         }
@@ -672,11 +740,11 @@ internal class SkydiveInkOverlay(
             labelView.text = text
             val metrics = resources.displayMetrics
             if (multiLine) {
-                labelView.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                labelView.typeface = labelMediumTypeface
                 labelView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
                 labelView.setLineSpacing(dpF(3f), 1f)
             } else {
-                labelView.typeface = Typeface.create("sans-serif", Typeface.BOLD)
+                labelView.typeface = labelBoldTypeface
                 val min = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 15f, metrics)
                 val max = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 22f, metrics)
                 labelView.setTextSize(TypedValue.COMPLEX_UNIT_PX, (size * scaleYpx).coerceIn(min, max))
@@ -710,6 +778,7 @@ internal class SkydiveInkOverlay(
         }
 
         fun dispose() {
+            removeCallbacks(staticInvalidate)
             feedbacks.clear()
             if (image.isInitialized()) image.value.recycle()
         }
@@ -727,6 +796,7 @@ internal class SkydiveInkOverlay(
 
     private companion object {
         const val FADE_CLEAR_MILLIS = 180L
+        const val STATIC_FEEDBACK_MS = 300L
         val HEX_COLOR = Regex("#[0-9a-f]{6}([0-9a-f]{2})?")
     }
 }

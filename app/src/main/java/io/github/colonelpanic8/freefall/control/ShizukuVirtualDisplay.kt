@@ -31,6 +31,7 @@ import kotlinx.serialization.json.JsonObject
 import java.io.File
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
+import java.nio.ByteBuffer
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -136,6 +137,7 @@ internal class ShizukuVirtualDisplay private constructor(
     val displayId: Int = virtualDisplay.display.displayId
     private val closed = AtomicBoolean()
     private val injector = DisplayInputInjector(displayId, inputManager, closed)
+    private var packedBuffer: ByteBuffer? = null
 
     private var sharedPowerGroup = true
 
@@ -179,6 +181,41 @@ internal class ShizukuVirtualDisplay private constructor(
         }
     }
 
+    private fun imageToBitmap(
+        image: Image,
+        width: Int,
+        height: Int,
+    ): Bitmap {
+        val plane = image.planes[0]
+        val src = plane.buffer.duplicate()
+        val pixelStride = plane.pixelStride
+        val rowStride = plane.rowStride
+        val rowBytes = pixelStride * width
+        val bitmap = createBitmap(width, height)
+        if (rowStride == rowBytes) {
+            src.rewind()
+            bitmap.copyPixelsFromBuffer(src)
+            return bitmap
+        }
+        val needed = rowBytes * height
+        val dst =
+            packedBuffer?.takeIf { it.capacity() >= needed }
+                ?: ByteBuffer.allocateDirect(needed).also { packedBuffer = it }
+        dst.clear()
+        val capacity = src.capacity()
+        for (y in 0 until height) {
+            val start = y * rowStride
+            val end = (start + rowBytes).coerceAtMost(capacity)
+            if (start >= capacity) break
+            src.limit(end)
+            src.position(start)
+            dst.put(src)
+        }
+        dst.rewind()
+        bitmap.copyPixelsFromBuffer(dst)
+        return bitmap
+    }
+
     @Synchronized
     fun runCommand(
         method: String,
@@ -204,6 +241,7 @@ internal class ShizukuVirtualDisplay private constructor(
     fun close() {
         if (!closed.compareAndSet(false, true)) return
         frameState.close()
+        packedBuffer = null
         runCatching { virtualDisplay.release() }.onFailure { Log.w(TAG, "Virtual display release failed", it) }
         readerThread.quitSafely()
     }
@@ -511,24 +549,6 @@ internal class ShizukuVirtualDisplay private constructor(
             }.onFailure {
                 Log.w(TAG, "Could not launch $activity on display $displayId", it)
             }.getOrDefault(false)
-        }
-
-        private fun imageToBitmap(
-            image: Image,
-            width: Int,
-            height: Int,
-        ): Bitmap {
-            val plane = image.planes[0]
-            val buffer = plane.buffer.duplicate().apply { rewind() }
-            val pixelStride = plane.pixelStride
-            val rowStride = plane.rowStride
-            val rowPadding = rowStride - pixelStride * width
-            val padded = createBitmap(width + rowPadding / pixelStride, height)
-            padded.copyPixelsFromBuffer(buffer)
-            if (rowPadding == 0) return padded
-            val cropped = Bitmap.createBitmap(padded, 0, 0, width, height)
-            padded.recycle()
-            return cropped
         }
     }
 }

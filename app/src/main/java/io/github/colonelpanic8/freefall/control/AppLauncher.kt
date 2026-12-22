@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
 import android.view.Display
 
 internal data class LaunchableApp(
@@ -15,6 +16,12 @@ internal data class LaunchableApp(
 )
 
 internal object AppLauncher {
+    private const val CACHE_TTL_MS = 60_000L
+    private val WHITESPACE_REGEX = Regex("\\s+")
+    private val cacheLock = Any()
+    private var cachedApps: List<LaunchableApp>? = null
+    private var cachedAtMs = 0L
+
     private val HEBREW_ALIASES: Map<String, List<String>> =
         mapOf(
             "ווצאפ" to listOf("whatsapp", "com.whatsapp"),
@@ -87,29 +94,32 @@ internal object AppLauncher {
         val query = normalize(rawQuery)
         if (query.isEmpty() || candidates.isEmpty()) return null
         val terms = expandTerms(query)
+        val normalizedLabels = Array(candidates.size) { normalize(candidates[it].label) }
+        val normalizedPackages = Array(candidates.size) { candidates[it].packageName.lowercase() }
 
         // 1. Exact label or package match
-        candidates.firstOrNull { normalize(it.label) in terms || it.packageName.lowercase() in terms }?.let { return it }
+        for (i in candidates.indices) {
+            if (normalizedLabels[i] in terms || normalizedPackages[i] in terms) return candidates[i]
+        }
 
         // 2. Prefix label match
-        candidates
-            .firstOrNull { app ->
-                val label = normalize(app.label)
-                terms.any { term -> label.startsWith(term) }
-            }?.let { return it }
+        for (i in candidates.indices) {
+            val label = normalizedLabels[i]
+            if (terms.any { term -> label.startsWith(term) }) return candidates[i]
+        }
 
         // 3. Contains label match
-        candidates
-            .firstOrNull { app ->
-                val label = normalize(app.label)
-                terms.any { term -> label.contains(term) }
-            }?.let { return it }
+        for (i in candidates.indices) {
+            val label = normalizedLabels[i]
+            if (terms.any { term -> label.contains(term) }) return candidates[i]
+        }
 
         // 4. Package name contains term
-        return candidates.firstOrNull { app ->
-            val pkg = app.packageName.lowercase()
-            terms.any { term -> term.length >= 3 && pkg.contains(term) }
+        for (i in candidates.indices) {
+            val pkg = normalizedPackages[i]
+            if (terms.any { term -> term.length >= 3 && pkg.contains(term) }) return candidates[i]
         }
+        return null
     }
 
     fun launch(
@@ -118,8 +128,12 @@ internal object AppLauncher {
         displayId: Int = Display.DEFAULT_DISPLAY,
         current: () -> Boolean = { true },
     ): String? {
-        val match = findBestMatch(rawQuery, queryLaunchableApps(context)) ?: return null
-        if (!current()) return null
+        val (apps, fromCache) = loadApps(context, forceRefresh = false)
+        var match = findBestMatch(rawQuery, apps)
+        if (match == null && fromCache) {
+            match = findBestMatch(rawQuery, loadApps(context, forceRefresh = true).first)
+        }
+        if (match == null || !current()) return null
         val intent =
             Intent
                 .makeMainActivity(ComponentName(match.packageName, match.className))
@@ -134,7 +148,31 @@ internal object AppLauncher {
                 }
                 true
             }.getOrDefault(false)
+        if (!started) {
+            synchronized(cacheLock) { cachedApps = null }
+        }
         return if (started) match.label else null
+    }
+
+    private fun loadApps(
+        context: Context,
+        forceRefresh: Boolean,
+    ): Pair<List<LaunchableApp>, Boolean> {
+        val now = SystemClock.elapsedRealtime()
+        if (!forceRefresh) {
+            synchronized(cacheLock) {
+                val existing = cachedApps
+                if (existing != null && now - cachedAtMs < CACHE_TTL_MS) {
+                    return existing to true
+                }
+            }
+        }
+        val fresh = queryLaunchableApps(context)
+        synchronized(cacheLock) {
+            cachedApps = fresh
+            cachedAtMs = SystemClock.elapsedRealtime()
+        }
+        return fresh to false
     }
 
     private fun normalize(text: String): String =
@@ -144,7 +182,7 @@ internal object AppLauncher {
             .replace("״", "")
             .replace("\"", "")
             .replace("׳", "'")
-            .replace(Regex("\\s+"), " ")
+            .replace(WHITESPACE_REGEX, " ")
 
     private fun expandTerms(query: String): List<String> =
         buildList {

@@ -41,7 +41,8 @@ class ChatGptAccountStore(
     ) : this(SecretStore(context), login, now, onChanged)
 
     private val mutex = Mutex()
-    private val mutableAccount = MutableStateFlow(stored()?.account())
+    private var cachedTokens: ChatGptTokens? = readStored()
+    private val mutableAccount = MutableStateFlow(cachedTokens?.account())
 
     val account: StateFlow<ChatGptAccount?> = mutableAccount.asStateFlow()
 
@@ -50,6 +51,7 @@ class ChatGptAccountStore(
     @Synchronized
     fun save(tokens: ChatGptTokens) {
         secrets.write(TOKENS, tokens.toJson().toString())
+        cachedTokens = tokens
         mutableAccount.value = tokens.account()
         onChanged()
     }
@@ -57,13 +59,14 @@ class ChatGptAccountStore(
     @Synchronized
     fun clear() {
         secrets.clear(TOKENS)
+        cachedTokens = null
         mutableAccount.value = null
         onChanged()
     }
 
     override suspend fun current(): ChatGptTokens =
         mutex.withLock {
-            val tokens = stored() ?: error("Sign in with ChatGPT to use Freefall.")
+            val tokens = synchronized(this) { cachedTokens } ?: error("Sign in with ChatGPT to use Freefall.")
             if (tokens.expiresAt == 0L || tokens.expiresAt - now() > REFRESH_MARGIN_MILLIS) return@withLock tokens
             val refreshed =
                 try {
@@ -76,13 +79,13 @@ class ChatGptAccountStore(
                     error("That ChatGPT sign-in has expired. Sign in again.")
                 }
             synchronized(this) {
-                check(stored() == tokens) { "The ChatGPT account changed during sign-in." }
+                check(cachedTokens == tokens) { "The ChatGPT account changed during sign-in." }
                 save(refreshed)
             }
             refreshed
         }
 
-    private fun stored(): ChatGptTokens? {
+    private fun readStored(): ChatGptTokens? {
         val raw = secrets.read(TOKENS) ?: return null
         return runCatching { Json.parseToJsonElement(raw).jsonObject.toTokens() }.getOrNull()
     }

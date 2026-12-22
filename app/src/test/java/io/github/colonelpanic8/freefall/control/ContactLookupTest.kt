@@ -18,12 +18,17 @@ class ContactLookupTest {
         )
 
     @Test
-    fun `normalizes Israeli and international phone numbers for WhatsApp`() {
+    fun `normalizes Israeli and international phone numbers and distinguishes them from names`() {
         assertEquals("972501234567", ContactLookup.normalizePhoneForWhatsApp("050-123-4567"))
         assertEquals("972527654321", ContactLookup.normalizePhoneForWhatsApp("+972 52-765-4321"))
         assertEquals("972541112222", ContactLookup.normalizePhoneForWhatsApp("00972541112222"))
         assertEquals("97236543210", ContactLookup.normalizePhoneForWhatsApp("03-654-3210"))
         assertEquals("14155551212", ContactLookup.normalizePhoneForWhatsApp("+1 (415) 555-1212"))
+
+        assertTrue(ContactLookup.looksLikePhoneNumber("050-123-4567"))
+        assertTrue(ContactLookup.looksLikePhoneNumber("+972501234567"))
+        assertFalse(ContactLookup.looksLikePhoneNumber("דני"))
+        assertFalse(ContactLookup.looksLikePhoneNumber("אמא 2"))
     }
 
     @Test
@@ -46,13 +51,5 @@ class ContactLookupTest {
         assertEquals("Dana Levi", danaLevi.match.name)
 
         assertEquals(ContactResolution.NotFound, ContactLookup.resolveFromList("משה", contacts))
-    }
-
-    @Test
-    fun `distinguishes phone numbers from contact names`() {
-        assertTrue(ContactLookup.looksLikePhoneNumber("050-123-4567"))
-        assertTrue(ContactLookup.looksLikePhoneNumber("+972501234567"))
-        assertFalse(ContactLookup.looksLikePhoneNumber("דני"))
-        assertFalse(ContactLookup.looksLikePhoneNumber("אמא 2"))
     }
 }

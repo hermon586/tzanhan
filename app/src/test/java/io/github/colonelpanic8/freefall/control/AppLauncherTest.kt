@@ -14,16 +14,12 @@ class AppLauncherTest {
         )
 
     @Test
-    fun `matches Hebrew aliases and prefixes to installed English apps`() {
+    fun `matches Hebrew aliases, English names case-insensitively, and returns null for missing apps`() {
         assertEquals("WhatsApp", AppLauncher.findBestMatch("ווצאפ", apps)?.label)
         assertEquals("WhatsApp", AppLauncher.findBestMatch("את וואטסאפ", apps)?.label)
         assertEquals("Waze", AppLauncher.findBestMatch("וויז", apps)?.label)
         assertEquals("Gmail", AppLauncher.findBestMatch("ג'ימייל", apps)?.label)
         assertEquals("הגדרות", AppLauncher.findBestMatch("הגדרות", apps)?.label)
-    }
-
-    @Test
-    fun `matches English names case-insensitively and returns null for missing apps`() {
         assertEquals("WhatsApp", AppLauncher.findBestMatch("whatsapp", apps)?.label)
         assertEquals("Waze", AppLauncher.findBestMatch("WAZ", apps)?.label)
         assertNull(AppLauncher.findBestMatch("NonExistentApp", apps))

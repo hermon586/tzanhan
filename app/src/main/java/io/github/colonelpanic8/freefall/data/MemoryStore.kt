@@ -22,18 +22,19 @@ internal object MemoryLogic {
     const val MAX_ENTRIES = 30
     const val MAX_KEY_CHARS = 40
     const val MAX_VALUE_CHARS = 140
+    private val WHITESPACE_REGEX = Regex("\\s+")
     private val PHONE_PATTERN = Regex("""[+]?\d[\d\s\-()]{6,18}\d""")
 
     fun normalizeKey(raw: String): String =
         raw
             .trim()
-            .replace(Regex("\\s+"), " ")
+            .replace(WHITESPACE_REGEX, " ")
             .take(MAX_KEY_CHARS)
 
     fun normalizeValue(raw: String): String =
         raw
             .trim()
-            .replace(Regex("\\s+"), " ")
+            .replace(WHITESPACE_REGEX, " ")
             .take(MAX_VALUE_CHARS)
 
     fun upsert(
@@ -138,6 +139,10 @@ class FreefallMemoryStore(
     val entries: StateFlow<List<MemoryEntry>> = mutable.asStateFlow()
     val current: List<MemoryEntry> get() = mutable.value
 
+    @Volatile private var cachedPromptReady = false
+
+    @Volatile private var cachedPromptValue: String? = null
+
     @Synchronized
     fun remember(
         key: String,
@@ -157,16 +162,28 @@ class FreefallMemoryStore(
 
     @Synchronized
     fun clear() {
+        if (mutable.value.isEmpty()) return
         persist(emptyList())
     }
 
-    fun promptSummary(): String? = MemoryLogic.formatForPrompt(mutable.value)
+    fun promptSummary(): String? {
+        if (cachedPromptReady) return cachedPromptValue
+        synchronized(this) {
+            if (!cachedPromptReady) {
+                cachedPromptValue = MemoryLogic.formatForPrompt(mutable.value)
+                cachedPromptReady = true
+            }
+            return cachedPromptValue
+        }
+    }
 
     fun findPhoneHint(query: String): Pair<String, String>? = MemoryLogic.findPhoneHint(mutable.value, query)
 
     private fun persist(next: List<MemoryEntry>) {
         prefs.edit { putString(KEY_ENTRIES, MemoryLogic.encode(next)) }
         mutable.value = next
+        cachedPromptReady = false
+        cachedPromptValue = null
     }
 
     private companion object {

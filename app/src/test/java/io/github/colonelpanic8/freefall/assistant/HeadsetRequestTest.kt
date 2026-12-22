@@ -15,20 +15,15 @@ class HeadsetRequestTest {
     private val le = Device(5, AudioDeviceInfo.TYPE_BLE_HEADSET, "AA")
 
     @Test
-    fun `originating device and profile win over the active communication route`() {
+    fun `originating device and profile win over active route and do not fall back when absent`() {
         val devices = listOf(speaker, music, other, le, headset)
         assertEquals(headset.id, HeadsetRequest("aa", BluetoothProfile.HEADSET).choose(devices, other.id))
         assertEquals(le.id, HeadsetRequest("AA", BluetoothProfile.LE_AUDIO).choose(devices, headset.id))
+        assertNull(HeadsetRequest("AA", BluetoothProfile.HEADSET).choose(listOf(speaker, music, other, le), other.id))
     }
 
     @Test
-    fun `an absent headset does not route the call to another device`() {
-        val request = HeadsetRequest("AA", BluetoothProfile.HEADSET)
-        assertNull(request.choose(listOf(speaker, music, other, le), other.id))
-    }
-
-    @Test
-    fun `masked Pixel audio addresses match the visible octets of the command device`() {
+    fun `masked, redacted, and unspecified headset addresses match unambiguously without guessing`() {
         val request = HeadsetRequest("12:34:56:78:9A:BC", BluetoothProfile.HEADSET)
         val masked = Device(6, headset.type, "XX:XX:XX:XX:9a:bc")
         val different = Device(7, headset.type, "XX:XX:XX:XX:8A:BC")
@@ -36,24 +31,17 @@ class HeadsetRequestTest {
         assertEquals(masked.id, request.choose(listOf(speaker, different, masked), different.id))
         assertNull(request.choose(listOf(different, music), different.id))
         assertEquals(exact.id, request.choose(listOf(masked, exact), masked.id))
-    }
 
-    @Test
-    fun `a fully redacted headset is usable only when unambiguous or already selected`() {
-        val request = HeadsetRequest("12:34:56:78:9A:BC", BluetoothProfile.HEADSET)
         val redacted = Device(6, headset.type, "02:00:00:00:00:00")
         val anonymous = Device(7, headset.type, "")
         assertEquals(redacted.id, request.choose(listOf(redacted, le), null))
         assertNull(request.choose(listOf(redacted, anonymous), null))
         assertEquals(anonymous.id, request.choose(listOf(redacted, anonymous), anonymous.id))
-    }
 
-    @Test
-    fun `commands without device extras use a single or active headset and avoid guessing`() {
-        val request = HeadsetRequest(null, 0)
-        assertEquals(headset.id, request.choose(listOf(speaker, music, headset), speaker.id))
-        assertEquals(le.id, request.choose(listOf(headset, le), le.id))
-        assertNull(request.choose(listOf(headset, other), speaker.id))
-        assertNull(request.choose(listOf(speaker, music), null))
+        val noExtras = HeadsetRequest(null, 0)
+        assertEquals(headset.id, noExtras.choose(listOf(speaker, music, headset), speaker.id))
+        assertEquals(le.id, noExtras.choose(listOf(headset, le), le.id))
+        assertNull(noExtras.choose(listOf(headset, other), speaker.id))
+        assertNull(noExtras.choose(listOf(speaker, music), null))
     }
 }

@@ -42,6 +42,14 @@ class ShizukuPrimitivesTest {
         }
     }
 
+    private fun inputParams(
+        text: String,
+        clear: Boolean,
+    ) = buildJsonObject {
+        put("base64_text", Base64.getEncoder().encodeToString(text.toByteArray(Charsets.UTF_8)))
+        put("clear", clear)
+    }
+
     @Test
     fun `spliceText handles empty, append, middle insert, selection replacement, and invalid bounds`() {
         assertEquals(ShizukuPrimitives.SplicedText("שלום", 4), ShizukuPrimitives.spliceText("", -1, -1, "שלום"))
@@ -68,51 +76,24 @@ class ShizukuPrimitivesTest {
     }
 
     @Test
-    fun `keyboard input falls back to insertText for Hebrew and Unicode text`() {
-        val injector = FakeInjector()
-        val text = "שלום מה נשמע? 😊"
-        val params =
-            buildJsonObject {
-                put("base64_text", Base64.getEncoder().encodeToString(text.toByteArray(Charsets.UTF_8)))
-                put("clear", false)
-            }
+    fun `keyboard input handles Unicode insert, clear replacement, and non-recoverable refusal`() {
+        val insertInjector = FakeInjector()
+        val unicode = "שלום מה נשמע? 😊"
+        ShizukuPrimitives.run(insertInjector, "keyboard/input", inputParams(unicode, clear = false), keyEvents = { null })
+        assertEquals(listOf(unicode), insertInjector.inserted)
+        assertTrue(insertInjector.replaced.isEmpty())
 
-        ShizukuPrimitives.run(injector, "keyboard/input", params, keyEvents = { null })
+        val clearInjector = FakeInjector()
+        val replacement = "הודעה חדשה"
+        ShizukuPrimitives.run(clearInjector, "keyboard/input", inputParams(replacement, clear = true), keyEvents = { null })
+        assertEquals(listOf(replacement), clearInjector.replaced)
+        assertTrue(clearInjector.inserted.isEmpty())
 
-        assertEquals(listOf(text), injector.inserted)
-        assertTrue(injector.replaced.isEmpty())
-    }
-
-    @Test
-    fun `keyboard input with clear uses replaceFocusedText`() {
-        val injector = FakeInjector()
-        val text = "הודעה חדשה"
-        val params =
-            buildJsonObject {
-                put("base64_text", Base64.getEncoder().encodeToString(text.toByteArray(Charsets.UTF_8)))
-                put("clear", true)
-            }
-
-        ShizukuPrimitives.run(injector, "keyboard/input", params, keyEvents = { null })
-
-        assertEquals(listOf(text), injector.replaced)
-        assertTrue(injector.inserted.isEmpty())
-    }
-
-    @Test
-    fun `keyboard input reports non-recoverable failure when insertText refuses Unicode text`() {
-        val injector = FakeInjector(insertResult = false)
-        val params =
-            buildJsonObject {
-                put("base64_text", Base64.getEncoder().encodeToString("עברית".toByteArray(Charsets.UTF_8)))
-                put("clear", false)
-            }
-
+        val refusingInjector = FakeInjector(insertResult = false)
         val failure =
             runCatching {
-                ShizukuPrimitives.run(injector, "keyboard/input", params, keyEvents = { null })
+                ShizukuPrimitives.run(refusingInjector, "keyboard/input", inputParams("עברית", clear = false), keyEvents = { null })
             }.exceptionOrNull() as ShizukuPrimitives.Failure
-
         assertEquals("these characters cannot be typed", failure.message)
         assertFalse(failure.dispatched)
         assertFalse(failure.recoverable)

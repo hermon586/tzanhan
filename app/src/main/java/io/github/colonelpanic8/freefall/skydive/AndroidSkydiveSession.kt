@@ -250,9 +250,14 @@ internal class AndroidSkydiveSession(
     }
 
     private fun syncMicrophone() {
-        if (!::peer.isInitialized || !peer.connected) return
+        if (!::peer.isInitialized || !peer.connected) {
+            screenLevel.computeLevel = false
+            return
+        }
         val authorized = !connecting && !stopped && microphoneProblem == null && (isVirtual || backgroundSince.value != null)
-        peer.listen(authorized && !ttsSpeaking)
+        val listening = authorized && !ttsSpeaking
+        screenLevel.computeLevel = listening && !isVirtual
+        peer.listen(listening)
     }
 
     private fun onTtsSpeakingChanged(speaking: Boolean) {
@@ -659,6 +664,7 @@ internal class AndroidSkydiveSession(
                     launch(Dispatchers.Main.immediate) {
                         backgroundSince.collect { background ->
                             if (background == null) {
+                                screenLevel.computeLevel = false
                                 peer.listen(false)
                                 frameFor = null
                                 hideOverlays()
@@ -671,6 +677,10 @@ internal class AndroidSkydiveSession(
             var lastPreviewSequence = Long.MIN_VALUE
             var lastPreviewCursor: ScreenPoint? = null
             var previewActive = false
+            var lastSentAt = 0L
+            var lastSentVirtualSequence = Long.MIN_VALUE
+            var lastSentCursor: ScreenPoint? = null
+            var staticFrames = 0
             try {
                 while (isActive) {
                     val background =
@@ -680,9 +690,12 @@ internal class AndroidSkydiveSession(
                             backgroundSince.value ?: backgroundSince.filterNotNull().first()
                         }
                     val generation = inputGenerationFlow.first { it % 2L == 0L }
+                    var wokeByInput = false
                     while (inputCompleted.tryReceive().isSuccess) {
                         // Drain wakeup already consumed by this post-input capture.
+                        wokeByInput = true
                     }
+                    if (wokeByInput) staticFrames = 0
                     val started = SystemClock.elapsedRealtime()
                     checkScreen()
                     val frame =
@@ -695,6 +708,7 @@ internal class AndroidSkydiveSession(
                             if (missedFrame) throw SkydiveFailure("Portal refused two consecutive screen captures.")
                             missedFrame = true
                             frameFor = null
+                            staticFrames = 0
                             delay(400)
                             continue
                         } catch (error: ShizukuUnavailableException) {
@@ -727,16 +741,44 @@ internal class AndroidSkydiveSession(
                                 }
                             }
                             val activeCursor = cursor
-                            video.send(it.bitmap, activeCursor, peer)
+                            val mustSendNow =
+                                !mediaHealthy ||
+                                    frameFor != background ||
+                                    sentGeneration != generation ||
+                                    started - lastSentAt >= STATIC_KEEPALIVE_MS
+                            val knownUnchangedVirtual =
+                                stamp != null &&
+                                    stamp.sequence == lastSentVirtualSequence &&
+                                    activeCursor == lastSentCursor
+                            val changed =
+                                if (knownUnchangedVirtual) {
+                                    if (mustSendNow && video.resendCached(peer)) {
+                                        lastSentAt = started
+                                    }
+                                    false
+                                } else {
+                                    val contentChanged = video.send(it.bitmap, activeCursor, peer, forceSend = mustSendNow)
+                                    if (contentChanged || mustSendNow) {
+                                        lastSentAt = started
+                                    }
+                                    lastSentCursor = activeCursor
+                                    if (stamp != null) lastSentVirtualSequence = stamp.sequence
+                                    contentChanged
+                                }
+                            if (changed) {
+                                staticFrames = 0
+                            } else if (mediaHealthy && sentGeneration == generation && frameFor == background) {
+                                staticFrames = (staticFrames + 1).coerceAtMost(STATIC_BACKOFF_FRAMES)
+                            }
                             sentGeneration = generation
                             if (isVirtual) {
                                 if (backgroundSince.value == null) {
-                                    val changed =
+                                    val previewChanged =
                                         !previewActive ||
                                             stamp == null ||
                                             stamp.sequence != lastPreviewSequence ||
                                             activeCursor != lastPreviewCursor
-                                    if (changed && started - lastPreviewAt >= PREVIEW_INTERVAL_MS) {
+                                    if (previewChanged && started - lastPreviewAt >= PREVIEW_INTERVAL_MS) {
                                         lastPreviewAt = started
                                         lastPreviewSequence = stamp?.sequence ?: Long.MIN_VALUE
                                         lastPreviewCursor = activeCursor
@@ -759,16 +801,30 @@ internal class AndroidSkydiveSession(
                             updateStream(background, started)
                         }
                     }
+                    val idleBackoff = staticFrames >= STATIC_BACKOFF_FRAMES
                     val period =
                         when (backend) {
-                            "portal" -> 400L
-                            "accessibility" -> if (Build.VERSION.SDK_INT >= 35) 350L else 1_050L
-                            else -> 100L
+                            "portal" -> {
+                                if (idleBackoff) 700L else 400L
+                            }
+
+                            "accessibility" -> {
+                                if (Build.VERSION.SDK_INT >= 35) {
+                                    if (idleBackoff) 700L else 350L
+                                } else {
+                                    1_050L
+                                }
+                            }
+
+                            else -> {
+                                if (idleBackoff) 250L else 100L
+                            }
                         }
                     val remaining = period - (SystemClock.elapsedRealtime() - started)
                     if (remaining > 0L) {
                         if (sentGeneration == inputGeneration) {
-                            withTimeoutOrNull(remaining) { inputCompleted.receive() }
+                            val woken = withTimeoutOrNull(remaining) { inputCompleted.receive() }
+                            if (woken != null) staticFrames = 0
                         } else {
                             delay(minOf(remaining, 25L))
                         }
@@ -1091,6 +1147,8 @@ internal class AndroidSkydiveSession(
     private companion object {
         const val PREVIEW_INTERVAL_MS = 140L
         const val HEALTHY_SAMPLE_INTERVAL_MS = 10_000L
+        const val STATIC_KEEPALIVE_MS = 1_000L
+        const val STATIC_BACKOFF_FRAMES = 10
     }
 }
 
@@ -1131,86 +1189,158 @@ private class ScreenVideo(
     private val display: SkydiveDisplay,
     private val placeText: Boolean,
 ) {
-    private val image = createBitmap(display.width, display.height)
-    private val canvas = Canvas(image)
+    private val rowBytes = display.width * 4
+    private val byteCount = rowBytes * display.height
+    private var image: Bitmap? = null
+    private var canvas: Canvas? = null
     private val destRect = Rect(0, 0, display.width, display.height)
-    private val rgba = ByteBuffer.allocateDirect(image.byteCount)
+    private val rgba = ByteBuffer.allocateDirect(byteCount)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val lumaLock = Any()
-    private var lumaBytes = ByteArray(0)
-    private var lumaStride = 0
-    private var lumaValid = false
+    private var cachedI420: JavaI420Buffer? = null
     private var cachedDetail: ScreenDetail? = null
     private var imageUpToDate = false
+    private var lastHash = 0L
+    private var hasLastHash = false
+    private var lastPointer: ScreenPoint? = null
 
+    /** Encodes and sends [bitmap], or skips/reuses the cached I420 frame when pixels and cursor are unchanged. Returns true if changed. */
     fun send(
         bitmap: Bitmap,
         pointer: ScreenPoint?,
         peer: SkydivePeer,
-    ) {
+        forceSend: Boolean = true,
+    ): Boolean {
         val directCopy =
             pointer == null &&
-                bitmap.width == image.width &&
-                bitmap.height == image.height &&
+                bitmap.width == display.width &&
+                bitmap.height == display.height &&
                 bitmap.config == Bitmap.Config.ARGB_8888 &&
-                bitmap.rowBytes == image.rowBytes
+                bitmap.rowBytes == rowBytes
         rgba.clear()
         if (directCopy) {
             imageUpToDate = false
             bitmap.copyPixelsToBuffer(rgba)
         } else {
-            canvas.drawBitmap(bitmap, null, destRect, null)
+            val target = image ?: createBitmap(display.width, display.height).also { image = it }
+            val drawCanvas = canvas ?: Canvas(target).also { canvas = it }
+            drawCanvas.drawBitmap(bitmap, null, destRect, null)
             pointer?.let {
                 paint.color = Color.BLACK
                 paint.strokeWidth = 4f
-                canvas.drawCircle(it.x.toFloat(), it.y.toFloat(), 7f, paint)
+                drawCanvas.drawCircle(it.x.toFloat(), it.y.toFloat(), 7f, paint)
                 paint.color = Color.WHITE
                 paint.strokeWidth = 2f
-                canvas.drawCircle(it.x.toFloat(), it.y.toFloat(), 7f, paint)
+                drawCanvas.drawCircle(it.x.toFloat(), it.y.toFloat(), 7f, paint)
             }
             imageUpToDate = true
-            image.copyPixelsToBuffer(rgba)
+            target.copyPixelsToBuffer(rgba)
+        }
+        val hash = fingerprintRgba(rgba, byteCount)
+        val unchanged = hasLastHash && hash == lastHash && pointer == lastPointer && cachedI420 != null
+        if (unchanged) {
+            if (forceSend) resendCached(peer)
+            return false
         }
         rgba.rewind()
-        val buffer = JavaI420Buffer.allocate(image.width, image.height)
-        val frame = VideoFrame(buffer, 0, System.nanoTime())
+        val buffer = JavaI420Buffer.allocate(display.width, display.height)
         try {
             YuvHelper.ABGRToI420(
                 rgba,
-                image.rowBytes,
+                rowBytes,
                 buffer.dataY,
                 buffer.strideY,
                 buffer.dataU,
                 buffer.strideU,
                 buffer.dataV,
                 buffer.strideV,
-                image.width,
-                image.height,
+                display.width,
+                display.height,
             )
+        } catch (error: Throwable) {
+            buffer.release()
+            throw error
+        }
+        synchronized(lumaLock) {
+            cachedI420?.release()
+            cachedI420 = buffer
+            cachedDetail = null
+        }
+        lastHash = hash
+        lastPointer = pointer
+        hasLastHash = true
+        buffer.retain()
+        val frame = VideoFrame(buffer, 0, System.nanoTime())
+        try {
             peer.frame(frame)
-            if (placeText) {
-                val dataY = buffer.dataY.duplicate()
-                val size = dataY.remaining()
-                synchronized(lumaLock) {
-                    if (lumaBytes.size != size) lumaBytes = ByteArray(size)
-                    dataY.get(lumaBytes, 0, size)
-                    lumaStride = buffer.strideY
-                    lumaValid = true
-                    cachedDetail = null
-                }
-            }
         } finally {
             frame.release()
         }
+        return true
+    }
+
+    fun resendCached(peer: SkydivePeer): Boolean {
+        val buffer =
+            synchronized(lumaLock) {
+                val current = cachedI420 ?: return false
+                current.retain()
+                current
+            }
+        val frame = VideoFrame(buffer, 0, System.nanoTime())
+        try {
+            peer.frame(frame)
+        } finally {
+            frame.release()
+        }
+        return true
     }
 
     fun detail(): ScreenDetail? =
         synchronized(lumaLock) {
-            if (!lumaValid) return null
-            cachedDetail ?: ScreenDetail(display, ByteBuffer.wrap(lumaBytes), lumaStride).also { cachedDetail = it }
+            if (!placeText) return null
+            cachedDetail?.let { return it }
+            val buffer = cachedI420 ?: return null
+            ScreenDetail(display, buffer.dataY.duplicate(), buffer.strideY).also { cachedDetail = it }
         }
 
-    fun snapshot(source: Bitmap): Bitmap = checkNotNull((if (imageUpToDate) image else source).copy(Bitmap.Config.ARGB_8888, false))
+    fun snapshot(source: Bitmap): Bitmap {
+        val rendered = image
+        val origin = if (imageUpToDate && rendered != null) rendered else source
+        return checkNotNull(origin.copy(Bitmap.Config.ARGB_8888, false))
+    }
 
-    fun close() = image.recycle()
+    fun close() {
+        synchronized(lumaLock) {
+            cachedI420?.release()
+            cachedI420 = null
+            cachedDetail = null
+        }
+        image?.recycle()
+        image = null
+        canvas = null
+    }
+
+    private fun fingerprintRgba(
+        buffer: ByteBuffer,
+        size: Int,
+    ): Long {
+        var h = FNV_OFFSET_BASIS
+        var offset = 0
+        val limit = size - 8
+        while (offset <= limit) {
+            h = (h xor buffer.getLong(offset)) * FNV_PRIME
+            offset += HASH_STRIDE_BYTES
+        }
+        if (limit >= 0) {
+            h = (h xor buffer.getLong(limit)) * FNV_PRIME
+        }
+        return h
+    }
+
+    private companion object {
+        // 28 bytes (7 pixels) is coprime to 16-pixel-aligned row widths so every row shifts sample columns.
+        const val HASH_STRIDE_BYTES = 28
+        const val FNV_OFFSET_BASIS = -3750763034362895579L
+        const val FNV_PRIME = 1099511628211L
+    }
 }

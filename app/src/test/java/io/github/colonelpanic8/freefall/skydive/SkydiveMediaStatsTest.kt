@@ -9,7 +9,7 @@ import java.math.BigInteger
 
 class SkydiveMediaStatsTest {
     @Test
-    fun `only outbound streams and the audio source count`() {
+    fun `outbound stats and local audio signal determine media health`() {
         val items =
             listOf(
                 RTCStats(0, "outbound-rtp", "v1", mapOf("kind" to "video", "framesSent" to 9L)),
@@ -21,10 +21,7 @@ class SkydiveMediaStatsTest {
         val stats = SkydiveMediaStats.from(RTCStatsReport(0, items.associateBy { it.id }))
         assertEquals(SkydiveMediaStats(11, 10, true), stats)
         assertNull(stats.problem(listening = true, localSignal = false))
-    }
 
-    @Test
-    fun `new microphone samples override stale silence and missing stats cannot prove failure`() {
         val silence = SkydiveMediaStats(5, 10, false)
         assertEquals("No microphone signal", silence.problem(listening = true, localSignal = false))
         assertNull(silence.problem(listening = true, localSignal = true))

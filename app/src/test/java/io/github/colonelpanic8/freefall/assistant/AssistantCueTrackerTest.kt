@@ -15,24 +15,16 @@ class AssistantCueTrackerTest {
     }
 
     @Test
-    fun `cues once when ready and once when the session ends despite reconnects`() {
+    fun `tracks assistant start and stop cues across reconnects, failures, and screen share`() {
         assertEquals(
             listOf(null, AssistantCue.START, null, null, AssistantCue.STOP, null),
             cues(starting, running, starting, running, SessionUiState(), SessionUiState()),
         )
-    }
-
-    @Test
-    fun `stopping and failed startup both end with a stop cue`() {
         assertEquals(
             listOf(AssistantCue.START, AssistantCue.STOP, null),
             cues(running, running.copy(lifecycle = SessionLifecycle.STOPPING), SessionUiState()),
         )
         assertEquals(listOf(null, AssistantCue.STOP), cues(starting, SessionUiState(errorBanner = "failed")))
-    }
-
-    @Test
-    fun `screen share sessions are silent`() {
         val share = running.copy(assistantMode = false)
         assertEquals(listOf(null, null, null), cues(share.copy(lifecycle = SessionLifecycle.STARTING), share, SessionUiState()))
     }

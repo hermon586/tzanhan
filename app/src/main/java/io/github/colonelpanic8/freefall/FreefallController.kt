@@ -173,6 +173,8 @@ class FreefallController(
     private val accessibilityTransport = AccessibilityScreenTransport()
     private var virtualDisplayStatus: String? = null
     private var refreshJob: Job? = null
+    private var cachedPortalClientPort: Int = -1
+    private var cachedPortalClient: PortalClient? = null
 
     init {
         shizukuHost?.setOnAccessChanged(::refreshScreenControl)
@@ -879,7 +881,11 @@ class FreefallController(
             },
             onPreviewFrame = { frame ->
                 scope.launch {
-                    if (owns(attempt)) mutableVirtualPreview.value = frame
+                    if (owns(attempt)) {
+                        mutableVirtualPreview.value = frame
+                    } else {
+                        frame?.bitmap?.recycle()
+                    }
                 }
             },
             onDisplayModeChanged = { isVirt ->
@@ -890,16 +896,23 @@ class FreefallController(
         )
     }
 
-    private fun portalClient() =
-        PortalClient(
-            port = settings.current.portalPort,
+    private fun portalClient(): PortalClient {
+        val port = settings.current.portalPort
+        val existing = cachedPortalClient
+        if (existing != null && cachedPortalClientPort == port) return existing
+        return PortalClient(
+            port = port,
             token = { settings.portalToken() ?: error("Save Portal's token in Freefall settings.") },
             client = sharedHttp,
-        )
+        ).also {
+            cachedPortalClientPort = port
+            cachedPortalClient = it
+        }
+    }
 
     private suspend fun portalHealth(): PortalHealth? {
-        val token = settings.portalToken() ?: return null
-        return PortalClient(settings.current.portalPort, { token }, sharedHttp).health()
+        if (settings.portalToken() == null) return null
+        return portalClient().health()
     }
 
     private suspend fun portalProblem(): String? =

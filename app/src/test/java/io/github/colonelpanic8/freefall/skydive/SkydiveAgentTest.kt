@@ -31,15 +31,6 @@ class SkydiveAgentTest {
     private val done = ready("done", """"type":"computer.hangup"""")
 
     @Test
-    fun `post input frame needs both a newer sequence and a newer producer timestamp`() {
-        assertTrue(FrameStamp(1, 50, 0, 0).fresh)
-        assertFalse(FrameStamp(8, 120, 8, 100).fresh)
-        assertFalse(FrameStamp(9, 90, 8, 100).fresh)
-        assertFalse(FrameStamp(9, 100, 8, 100).fresh)
-        assertTrue(FrameStamp(9, 101, 8, 100).fresh)
-    }
-
-    @Test
     fun `replayed IDs and older frames cannot issue a second tap`() =
         runTest {
             val move = ready("move", """"type":"computer.move","x":{"absolute":124},"y":{"relative":-200}""")
@@ -63,8 +54,14 @@ class SkydiveAgentTest {
         }
 
     @Test
-    fun `separate taps without capture timestamps need a post-input frame`() =
+    fun `post-input frames require newer sequence, producer timestamp, and frameAfterInput`() =
         runTest {
+            assertTrue(FrameStamp(1, 50, 0, 0).fresh)
+            assertFalse(FrameStamp(8, 120, 8, 100).fresh)
+            assertFalse(FrameStamp(9, 90, 8, 100).fresh)
+            assertFalse(FrameStamp(9, 100, 8, 100).fresh)
+            assertTrue(FrameStamp(9, 101, 8, 100).fresh)
+
             peer.execute = { peer.frameAfterInput = false }
             peer.batch(tap, ready("same-batch", """"type":"computer.click""""))
             peer.batch(ready("next-batch", """"type":"computer.click""""))
@@ -262,39 +259,35 @@ class SkydiveAgentTest {
         }
 
     @Test
-    fun `pre-dispatch Shizuku failure stops session with exact reason and stop notice`() =
+    fun `Shizuku and stream failures stop the session with exact diagnosis and outcome`() =
         runTest {
-            peer.execute = { throw SkydiveFailure(ShizukuControlHost.SERVER_STOPPED, inputUncertain = false) }
-            peer.batch(tap)
-            val result = agent.run("Tap once") {}
-            assertEquals(SessionOutcome.FAILED, result.outcome)
-            assertEquals(ShizukuControlHost.SERVER_STOPPED, result.summary)
-            assertEquals(listOf(ShizukuControlHost.SERVER_STOPPED), peer.stopReasons)
-            assertEquals("not_dispatched", result.steps.single().status)
-        }
+            val preDispatchPeer =
+                FakePeer().apply {
+                    execute = { throw SkydiveFailure(ShizukuControlHost.SERVER_STOPPED, inputUncertain = false) }
+                    batch(tap)
+                }
+            val preDispatch = SkydiveAgent(preDispatchPeer, currentTimeMillis = { 1_000 }).run("Tap once") {}
+            assertEquals(SessionOutcome.FAILED, preDispatch.outcome)
+            assertEquals(ShizukuControlHost.SERVER_STOPPED, preDispatch.summary)
+            assertEquals(listOf(ShizukuControlHost.SERVER_STOPPED), preDispatchPeer.stopReasons)
+            assertEquals("not_dispatched", preDispatch.steps.single().status)
 
-    @Test
-    fun `uncertain Shizuku failure preserves diagnosis instead of generic unknown text`() =
-        runTest {
-            peer.execute = {
-                throw SkydiveFailure(ShizukuControlHost.HELPER_STOPPED_DURING_INPUT, inputUncertain = true)
-            }
-            peer.batch(tap)
-            val result = agent.run("Tap once") {}
-            assertEquals(SessionOutcome.UNKNOWN, result.outcome)
-            assertEquals(ShizukuControlHost.HELPER_STOPPED_DURING_INPUT, result.summary)
-            assertEquals(listOf(ShizukuControlHost.HELPER_STOPPED_DURING_INPUT), peer.stopReasons)
-            assertEquals("outcome_unknown", result.steps.single().status)
-        }
+            val uncertainPeer =
+                FakePeer().apply {
+                    execute = { throw SkydiveFailure(ShizukuControlHost.HELPER_STOPPED_DURING_INPUT, inputUncertain = true) }
+                    batch(tap)
+                }
+            val uncertain = SkydiveAgent(uncertainPeer, currentTimeMillis = { 1_000 }).run("Tap once") {}
+            assertEquals(SessionOutcome.UNKNOWN, uncertain.outcome)
+            assertEquals(ShizukuControlHost.HELPER_STOPPED_DURING_INPUT, uncertain.summary)
+            assertEquals(listOf(ShizukuControlHost.HELPER_STOPPED_DURING_INPUT), uncertainPeer.stopReasons)
+            assertEquals("outcome_unknown", uncertain.steps.single().status)
 
-    @Test
-    fun `stream failure after connecting displays stop notice with exact reason`() =
-        runTest {
-            peer.onStream = { throw SkydiveFailure(ShizukuControlHost.SERVER_STOPPED) }
-            val result = agent.run("Watch screen") {}
-            assertEquals(SessionOutcome.FAILED, result.outcome)
-            assertEquals(ShizukuControlHost.SERVER_STOPPED, result.summary)
-            assertEquals(listOf(ShizukuControlHost.SERVER_STOPPED), peer.stopReasons)
+            val streamPeer = FakePeer().apply { onStream = { throw SkydiveFailure(ShizukuControlHost.SERVER_STOPPED) } }
+            val streamFailure = SkydiveAgent(streamPeer, currentTimeMillis = { 1_000 }).run("Watch screen") {}
+            assertEquals(SessionOutcome.FAILED, streamFailure.outcome)
+            assertEquals(ShizukuControlHost.SERVER_STOPPED, streamFailure.summary)
+            assertEquals(listOf(ShizukuControlHost.SERVER_STOPPED), streamPeer.stopReasons)
         }
 
     @Test
@@ -329,28 +322,45 @@ class SkydiveAgentTest {
     }
 
     @Test
-    fun `pre-session backgroundSince and phone clock skew do not reject clicks`() =
+    fun `pre-session 90s clock skew allows fresh clicks, rejects stale ones, and survives display switches`() =
         runTest {
             var now = 200_000L
             val logs = mutableListOf<String>()
-            val skewedPeer = FakePeer().apply { visibleSinceMillis = 190_000L }
+            val skewedPeer =
+                FakePeer().apply {
+                    supportsPinch = true
+                    supportsBackgroundSwitch = true
+                    visibleSinceMillis = 190_000L
+                }
             val skewedAgent = SkydiveAgent(skewedPeer, currentTimeMillis = { now }, logger = logs::add)
             val ntpEpoch = 2_208_988_800_000L
             val serverSkew = -90_000L
 
+            val runJob = async { skewedAgent.run("Open WhatsApp") {} }
+            runCurrent()
             // First tap arrives with server capture NTP 90s behind phone wall clock (older than visibleSince).
             skewedPeer.batch(ready("t1", """"type":"computer.click","button":"left"""", now + ntpEpoch + serverSkew))
-            // Advance 500ms; frame captured BEFORE t1 (at now - 200ms) is still rejected as stale.
+            runCurrent()
+            // Advance 500ms; frame captured BEFORE t1 is still rejected as stale.
             now += 500L
             skewedPeer.batch(ready("stale", """"type":"computer.click","button":"left"""", now - 700L + ntpEpoch + serverSkew))
-            // Frame captured AFTER t1 (at now) succeeds.
+            runCurrent()
+            // Frame captured AFTER t1 succeeds.
             skewedPeer.batch(ready("t2", """"type":"computer.click","button":"left"""", now + ntpEpoch + serverSkew))
+            runCurrent()
+            // Calibrated -90s skew must survive a mid-session display switch.
+            now += 500L
+            skewedPeer.batch(ready("sw", """"type":"computer.text","text":"@ff background""""))
+            runCurrent()
+            now += 500L
+            skewedPeer.visibleSinceMillis = now - 100L
+            skewedPeer.batch(ready("t3", """"type":"computer.click","button":"left"""", now + ntpEpoch + serverSkew))
             skewedPeer.batch(done)
 
-            val result = skewedAgent.run("Open WhatsApp") {}
+            val result = runJob.await()
             assertEquals(SessionOutcome.COMPLETED, result.outcome)
-            assertEquals(listOf("succeeded", "failed", "succeeded", "succeeded"), skewedPeer.statuses())
-            assertEquals(2, skewedAgent.effects)
+            assertEquals(listOf("succeeded", "failed", "succeeded", "succeeded", "succeeded", "succeeded"), skewedPeer.statuses())
+            assertEquals(3, skewedAgent.effects)
             assertTrue(logs.any { it.contains("Dropped computer.click") && it.contains("stale=true") })
         }
 
@@ -378,7 +388,7 @@ class SkydiveAgentTest {
         }
 
     @Test
-    fun `model @ff background command switches display mid-session and continues on the new peer`() =
+    fun `model @ff background switches display when supported and rejects when unsupported`() =
         runTest {
             peer.supportsPinch = true
             peer.supportsBackgroundSwitch = true
@@ -392,50 +402,33 @@ class SkydiveAgentTest {
             assertEquals(SessionOutcome.COMPLETED, ended.outcome)
             assertEquals(1, peer.inputs.size)
             assertEquals(listOf("succeeded", "succeeded", "succeeded"), peer.statuses())
+
+            val unsupportedPeer =
+                FakePeer().apply {
+                    supportsPinch = true
+                    supportsBackgroundSwitch = false
+                    batch(ready("sw", """"type":"computer.text","text":"@ff background""""))
+                    batch(done)
+                }
+            val rejected = SkydiveAgent(unsupportedPeer, currentTimeMillis = { 1_000 }).run("Start") {}
+            assertEquals(SessionOutcome.COMPLETED, rejected.outcome)
+            assertTrue(unsupportedPeer.displaySwitches.isEmpty())
+            assertEquals(listOf("failed", "succeeded"), unsupportedPeer.statuses())
         }
 
     @Test
-    fun `model @ff background command is rejected when background switching is unsupported`() =
-        runTest {
-            peer.supportsPinch = true
-            peer.supportsBackgroundSwitch = false
-            peer.batch(ready("sw", """"type":"computer.text","text":"@ff background""""))
-            peer.batch(done)
-            val ended = agent.run("Start") {}
-            assertEquals(SessionOutcome.COMPLETED, ended.outcome)
-            assertTrue(peer.displaySwitches.isEmpty())
-            assertEquals(listOf("failed", "succeeded"), peer.statuses())
-        }
-
-    @Test
-    fun `model @ff open launches app directly and manual display switch reopens on target display`() =
-        runTest {
-            peer.supportsPinch = true
-            peer.supportsBackgroundSwitch = true
-            peer.batch(ready("open-wa", """"type":"computer.text","text":"@ff open ווצאפ""""))
-            val result = async { agent.run("Start") {} }
-            runCurrent()
-            assertEquals(listOf("ווצאפ"), peer.openedApps)
-            agent.requestDisplaySwitch(background = true)
-            runCurrent()
-            assertEquals(listOf(true to ""), peer.displaySwitches)
-            peer.batch(done)
-            val ended = result.await()
-            assertEquals(SessionOutcome.COMPLETED, ended.outcome)
-            assertEquals(1, ended.effects)
-        }
-
-    @Test
-    fun `local @ff superpowers and remember execute cleanly and report output`() =
+    fun `local @ff open, superpowers, and remember execute cleanly without output receipts`() =
         runTest {
             peer.supportsPinch = true
             peer.batch(
+                ready("open-wa", """"type":"computer.text","text":"@ff open ווצאפ""""),
                 ready("wa", """"type":"computer.text","text":"@ff whatsapp דני | יצאתי""""),
                 ready("mem", """"type":"computer.text","text":"@ff remember חניה = B14""""),
             )
             peer.batch(done)
-            val ended = agent.run("Send WhatsApp and remember parking") {}
+            val ended = agent.run("Open WhatsApp, send message, and remember parking") {}
             assertEquals(SessionOutcome.COMPLETED, ended.outcome)
+            assertEquals(listOf("ווצאפ"), peer.openedApps)
             assertEquals(
                 listOf(
                     LocalPhoneAction.WhatsApp("דני", "יצאתי"),
@@ -443,8 +436,8 @@ class SkydiveAgentTest {
                 ),
                 peer.localActions,
             )
-            assertEquals(1, ended.effects)
-            assertEquals(listOf("succeeded", "succeeded", "succeeded"), peer.statuses())
+            assertEquals(2, ended.effects)
+            assertEquals(listOf("succeeded", "succeeded", "succeeded", "succeeded"), peer.statuses())
             // Skydive rejects unsupported "output" fields on computer.text command receipts.
             val allReceipts = peer.sent.flatMap { it["results"]?.jsonArray.orEmpty() }.map { it.jsonObject }
             assertTrue(allReceipts.none { "output" in it })
@@ -479,39 +472,6 @@ class SkydiveAgentTest {
             assertEquals(SessionOutcome.COMPLETED, result.outcome)
             assertEquals(listOf("succeeded", "failed", "succeeded", "failed", "succeeded"), latencyPeer.statuses())
             assertEquals(2, latencyAgent.effects)
-        }
-
-    @Test
-    fun `calibrated 90s clock skew is preserved across display switches`() =
-        runTest {
-            var now = 200_000L
-            val skewedPeer =
-                FakePeer().apply {
-                    supportsPinch = true
-                    supportsBackgroundSwitch = true
-                    visibleSinceMillis = 190_000L
-                }
-            val skewedAgent = SkydiveAgent(skewedPeer, currentTimeMillis = { now })
-            val ntpEpoch = 2_208_988_800_000L
-            val serverSkew = -90_000L
-
-            val runJob = async { skewedAgent.run("Tap then switch") {} }
-            runCurrent()
-            skewedPeer.batch(ready("t1", """"type":"computer.click","button":"left"""", now + ntpEpoch + serverSkew))
-            runCurrent()
-            now += 500L
-            skewedPeer.batch(ready("sw", """"type":"computer.text","text":"@ff background""""))
-            runCurrent()
-            now += 500L
-            skewedPeer.visibleSinceMillis = now - 100L
-            // Click after display switch must still use calibrated -90s skew instead of getting blocked.
-            skewedPeer.batch(ready("t2", """"type":"computer.click","button":"left"""", now + ntpEpoch + serverSkew))
-            skewedPeer.batch(done)
-
-            val result = runJob.await()
-            assertEquals(SessionOutcome.COMPLETED, result.outcome)
-            assertEquals(listOf("succeeded", "succeeded", "succeeded", "succeeded"), skewedPeer.statuses())
-            assertEquals(2, skewedAgent.effects)
         }
 
     @Test

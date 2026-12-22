@@ -12,13 +12,18 @@ class VirtualDisplayLeaseTest {
     private val lease = VirtualDisplayLease<String>({ now }, idleMillis = 100)
 
     @Test
-    fun `close before open or while preparing cannot resurrect the display`() {
+    fun `close or expiry before attach cannot resurrect the display`() {
         lease.retire(1)
         assertThrows(IllegalStateException::class.java) { lease.begin(1) }
         lease.begin(2)
         lease.retire(2)
         assertFalse(lease.attach(2, "late"))
         assertThrows(IllegalStateException::class.java) { lease.acquire(2) }
+
+        val expiring = VirtualDisplayLease<String>({ now }, idleMillis = 100)
+        expiring.begin(1)
+        now = 101
+        assertFalse(expiring.attach(1, "late"))
     }
 
     @Test
@@ -39,12 +44,5 @@ class VirtualDisplayLeaseTest {
         assertThrows(IllegalStateException::class.java) { lease.acquire(2) }
         assertEquals("new", lease.expire())
         assertNull(lease.expire())
-    }
-
-    @Test
-    fun `work completing after expiry cannot attach before the reaper runs`() {
-        lease.begin(1)
-        now = 101
-        assertFalse(lease.attach(1, "late"))
     }
 }

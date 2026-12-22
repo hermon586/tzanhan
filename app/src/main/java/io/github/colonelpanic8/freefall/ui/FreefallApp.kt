@@ -347,10 +347,12 @@ internal fun FreefallApp(
                                             )
                                         }
                                     }
+                                    val shizukuInstalled = screenControl.isShizukuInstalled(shizukuSupported)
+                                    val virtualDisplayReady = virtualDisplaySupported && screenControl.shizukuReady
                                     val canStartVoice =
-                                        (virtualDisplaySupported && screenControl.shizukuReady) ||
+                                        virtualDisplayReady ||
                                             screenControl.activeRoute?.id == "accessibility"
-                                    if (canStartVoice || virtualDisplaySupported) {
+                                    if (canStartVoice || (virtualDisplaySupported && shizukuInstalled)) {
                                         FilledTonalButton(
                                             onClick = if (canStartVoice) onStartVoiceAssistant else onRequestShizuku,
                                             modifier = Modifier.weight(1f).heightIn(min = 54.dp),
@@ -366,7 +368,7 @@ internal fun FreefallApp(
                                             Text(
                                                 text =
                                                     when {
-                                                        screenControl.shizukuReady -> "מסך ברקע + קול"
+                                                        virtualDisplayReady -> "מסך ברקע + קול"
                                                         canStartVoice -> "עוזר קולי"
                                                         else -> "הגדר Shizuku"
                                                     },
@@ -561,6 +563,8 @@ private fun ReadyAndSetupContent(
     val context = LocalContext.current
     val extra = LocalFreefallColors.current
     val colors = MaterialTheme.colorScheme
+    val shizukuInstalled = screenControl.isShizukuInstalled(shizukuSupported)
+    val virtualDisplayReady = virtualDisplaySupported && screenControl.shizukuReady
 
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
@@ -601,10 +605,10 @@ private fun ReadyAndSetupContent(
         )
     } else if (!screenControl.ready) {
         val shizukuRoute = screenControl.routes.firstOrNull { it.id == "shizuku" }
-        val shizukuErrored = shizukuSupported && shizukuRoute?.health == ScreenRouteStatus.Health.ERROR
-        val shizukuStopped = shizukuSupported && screenControl.shizukuAccess == ShizukuControlHost.SERVER_STOPPED
+        val shizukuErrored = shizukuInstalled && shizukuRoute?.health == ScreenRouteStatus.Health.ERROR
+        val shizukuStopped = shizukuInstalled && screenControl.shizukuAccess == ShizukuControlHost.SERVER_STOPPED
         val showOpenShizuku =
-            shizukuSupported &&
+            shizukuInstalled &&
                 (shizukuStopped || shizukuErrored || shizukuRoute?.detail == ShizukuControlHost.PERMISSION_DENIED)
         SurfaceGroup {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -617,7 +621,11 @@ private fun ReadyAndSetupContent(
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Text(
-                    "הפעל נגישות מובנית כדי לעבוד מיד בלי Shizuku ובלי אפליקציות חיצוניות — או חבר Shizuku למצב מהיר ומסך ברקע.",
+                    if (shizukuInstalled) {
+                        "הפעל נגישות מובנית כדי לעבוד מיד — או חבר את Shizuku למסך ברקע."
+                    } else {
+                        "הפעל נגישות מובנית כדי שצנחן יוכל לראות ולפעול על המסך — בלי אפליקציות חיצוניות."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.onSurfaceVariant,
                 )
@@ -650,7 +658,7 @@ private fun ReadyAndSetupContent(
                         ) {
                             Text("פתח Shizuku")
                         }
-                    } else if (shizukuSupported) {
+                    } else if (shizukuInstalled) {
                         FilledTonalButton(
                             onClick = onRequestShizuku,
                             shape = MaterialTheme.shapes.small,
@@ -730,9 +738,13 @@ private fun ReadyAndSetupContent(
                     Text("שכבת Skydive ורמת חשיבה", style = MaterialTheme.typography.titleMedium)
                     Text(
                         if (canDrawOverlay) {
-                            if (settings.floatingPill) "ציורים, חיווי הקשות ובועה צפה" else "ציורים וחיווי הקשות"
+                            buildList {
+                                if (settings.showInk) add("ציורים")
+                                if (settings.tapFeedback) add("חיווי הקשות")
+                                if (settings.floatingPill) add("בועה צפה")
+                            }.ifEmpty { listOf("שכבת תצוגה פעילה") }.joinToString(", ")
                         } else {
-                            "תשובות בתוך Freefall ובהתראה"
+                            "תשובות בתוך צנחן ובהתראה"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
@@ -756,7 +768,7 @@ private fun ReadyAndSetupContent(
             }
         }
     }
-    if (virtualDisplaySupported && screenControl.shizukuReady) {
+    if (virtualDisplayReady) {
         Text(
             text = "אפשר לומר ״תעבור למסך ברקע״ או ״תחזור למסך שלי״.",
             style = MaterialTheme.typography.bodyMedium,
@@ -766,13 +778,23 @@ private fun ReadyAndSetupContent(
     }
 
     if (account != null && screenControl.ready) {
+        val suggestions =
+            if (virtualDisplayReady) {
+                listOf(
+                    "תסביר מה יש על המסך",
+                    "תעבור למסך ברקע ותבדוק התראות",
+                    "פתח הגדרות Wi-Fi",
+                )
+            } else {
+                listOf(
+                    "תסביר מה יש על המסך",
+                    "פתח ווצאפ ותבדוק הודעות חדשות",
+                    "פתח הגדרות Wi-Fi",
+                )
+            }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SectionLabel("אפשר להתחיל כאן")
-            listOf(
-                "תסביר מה יש על המסך",
-                "תעבור למסך ברקע ותבדוק התראות",
-                "פתח הגדרות Wi-Fi",
-            ).forEach { sample ->
+            suggestions.forEach { sample ->
                 Row(
                     modifier =
                         Modifier
@@ -807,7 +829,12 @@ private fun ReadyAndSetupContent(
             active = screenControl.ready,
             accent = if (screenControl.ready) extra.success else extra.amber,
             onClick = {
-                if (!screenControl.ready && shizukuSupported) onRequestShizuku() else onOpenSettings()
+                when {
+                    screenControl.ready -> onOpenSettings()
+                    shizukuInstalled -> onRequestShizuku()
+                    Build.VERSION.SDK_INT >= 30 -> onOpenAccessibilitySettings()
+                    else -> onOpenSettings()
+                }
             },
         )
         StatusChip(
@@ -818,7 +845,7 @@ private fun ReadyAndSetupContent(
                 if (!canDrawOverlay && Build.VERSION.SDK_INT >= 26) context.openOverlayPermissionSettings() else onOpenSettings()
             },
         )
-        if (virtualDisplaySupported && settings.virtualDisplay) {
+        if (virtualDisplayReady && settings.virtualDisplay) {
             StatusChip(
                 label = "מסך ברקע כברירת מחדל",
                 active = true,
@@ -859,7 +886,7 @@ private fun SignInCard(
             when (signInState) {
                 SignInState.Idle -> {
                     Text(
-                        "Freefall מתחבר ישירות ל-OpenAI Skydive באמצעות מנוי ה-ChatGPT שלך.",
+                        "צנחן מתחבר ישירות ל-OpenAI Skydive באמצעות מנוי ה-ChatGPT שלך.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
                     )
@@ -884,7 +911,7 @@ private fun SignInCard(
 
                 is SignInState.Waiting -> {
                     Text(
-                        "הזן את הקוד החד-פעמי הזה בדפדפן כדי לאשר את Freefall:",
+                        "הזן את הקוד החד-פעמי הזה בדפדפן כדי לאשר את צנחן:",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
                     )
@@ -1002,7 +1029,7 @@ private fun ActiveSessionContent(
                     }
 
                     else -> {
-                        "Skydive לא רואה את המסך ולא שומע כש-Freefall פתוח. לחץ 'המשך' או שלח בקשה כדי לחזור לאפליקציה שלך."
+                        "Skydive לא רואה את המסך ולא שומע כשצנחן פתוח. לחץ 'המשך' או שלח בקשה כדי לחזור לאפליקציה שלך."
                     }
                 },
             style = MaterialTheme.typography.bodyMedium,
@@ -1077,7 +1104,7 @@ private fun ReplyCard(
                 Text(label, style = MaterialTheme.typography.labelLarge, color = colors.primary)
                 TextButton(
                     onClick = {
-                        copyText(context, reply, "תשובת Freefall")
+                        copyText(context, reply, "תשובת צנחן")
                         copied = true
                     },
                 ) {

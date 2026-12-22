@@ -7,11 +7,13 @@ import android.graphics.Bitmap
 import android.os.DeadObjectException
 import android.os.IBinder
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -28,40 +30,41 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 class ShizukuControlHostTest {
-    @Test
-    fun `running binder works even when default Shizuku package is absent`() =
-        runTest {
-            val dispatcher = StandardTestDispatcher(testScheduler)
-            val bridge =
-                FakeShizukuBridge(
-                    installed = false,
-                    binderAlive = true,
-                    granted = true,
-                )
-            val host =
-                ShizukuControlHost(
-                    bridge = bridge,
-                    mainDispatcher = dispatcher,
-                    foregroundSurfaceOverride = { true },
-                )
-            bridge.onBind = { host.onHelperConnected(FakeDeviceControl()) }
-
-            assertEquals(ShizukuControlHost.ALLOWED, host.accessStatus())
-            assertEquals(null, host.unavailableReason())
-            assertEquals(ShizukuControlHost.ALLOWED, host.requestAccess())
-        }
+    private fun TestScope.newHost(
+        bridge: FakeShizukuBridge,
+        dispatcher: CoroutineDispatcher = StandardTestDispatcher(testScheduler),
+        bindTimeoutMillis: Long = 5_000L,
+        autoRestartCooldownMillis: Long = 30_000L,
+        clockMillis: () -> Long = { 1_000L },
+    ) = ShizukuControlHost(
+        bridge = bridge,
+        mainDispatcher = dispatcher,
+        bindTimeoutMillis = bindTimeoutMillis,
+        autoRestartCooldownMillis = autoRestartCooldownMillis,
+        clockMillis = clockMillis,
+        foregroundSurfaceOverride = { true },
+    )
 
     @Test
-    fun `stopped binder distinguishes installed Shizuku from missing Shizuku`() =
+    fun `access status, requestAccess, and manual restart handle running, stopped, and missing Shizuku`() =
         runTest {
-            val dispatcher = StandardTestDispatcher(testScheduler)
-            val installedBridge = FakeShizukuBridge(installed = true, binderAlive = false, granted = false)
-            val installedHost = ShizukuControlHost(bridge = installedBridge, mainDispatcher = dispatcher)
-            assertEquals(ShizukuControlHost.SERVER_STOPPED, installedHost.accessStatus())
-            assertEquals(ShizukuControlHost.SERVER_STOPPED, installedHost.requestAccess())
+            val runningBridge = FakeShizukuBridge(installed = false, binderAlive = true, granted = true)
+            val runningHost = newHost(runningBridge)
+            runningBridge.onBind = { runningHost.onHelperConnected(FakeDeviceControl()) }
+            assertEquals(ShizukuControlHost.ALLOWED, runningHost.accessStatus())
+            assertEquals(null, runningHost.unavailableReason())
+            assertEquals(ShizukuControlHost.ALLOWED, runningHost.requestAccess())
+
+            val stoppedBridge = FakeShizukuBridge(installed = true, binderAlive = false, granted = false)
+            val stoppedHost = ShizukuControlHost(bridge = stoppedBridge, mainDispatcher = StandardTestDispatcher(testScheduler))
+            assertEquals(ShizukuControlHost.SERVER_STOPPED, stoppedHost.accessStatus())
+            assertEquals(ShizukuControlHost.SERVER_STOPPED, stoppedHost.requestAccess())
+            val restartError = runCatching { stoppedHost.restartHelper() }.exceptionOrNull() as ShizukuUnavailableException
+            assertEquals(ShizukuControlHost.SERVER_STOPPED, restartError.message)
+            assertEquals(0, stoppedBridge.unbindCalls)
 
             val missingBridge = FakeShizukuBridge(installed = false, binderAlive = false, granted = false)
-            val missingHost = ShizukuControlHost(bridge = missingBridge, mainDispatcher = dispatcher)
+            val missingHost = ShizukuControlHost(bridge = missingBridge, mainDispatcher = StandardTestDispatcher(testScheduler))
             assertEquals(ShizukuControlHost.NOT_INSTALLED, missingHost.accessStatus())
             assertEquals(ShizukuControlHost.NOT_INSTALLED, missingHost.requestAccess())
         }
@@ -71,12 +74,7 @@ class ShizukuControlHostTest {
         runTest {
             val dispatcher = StandardTestDispatcher(testScheduler)
             val bridge = FakeShizukuBridge(installed = true, binderAlive = true, granted = false)
-            val host =
-                ShizukuControlHost(
-                    bridge = bridge,
-                    mainDispatcher = dispatcher,
-                    foregroundSurfaceOverride = { true },
-                )
+            val host = newHost(bridge, dispatcher)
             bridge.onBind = { host.onHelperConnected(FakeDeviceControl()) }
 
             val firstAttempt = async(dispatcher) { host.requestAccess() }
@@ -96,102 +94,63 @@ class ShizukuControlHostTest {
         }
 
     @Test
-    fun `binder death fails pending permission instead of hanging`() =
+    fun `pending permission resolves on host resume and fails on binder death`() =
         runTest {
             val dispatcher = StandardTestDispatcher(testScheduler)
-            val bridge = FakeShizukuBridge(installed = true, binderAlive = true, granted = false)
-            val host =
-                ShizukuControlHost(
-                    bridge = bridge,
-                    mainDispatcher = dispatcher,
-                    foregroundSurfaceOverride = { true },
-                )
 
-            val attempt = async(dispatcher) { host.requestAccess() }
+            val resumeBridge = FakeShizukuBridge(installed = true, binderAlive = true, granted = false)
+            val resumeHost = newHost(resumeBridge, dispatcher)
+            resumeBridge.onBind = { resumeHost.onHelperConnected(FakeDeviceControl()) }
+            val resumedAttempt = async(dispatcher) { resumeHost.requestAccess() }
             runCurrent()
-            assertEquals(1, bridge.permissionRequests)
+            assertEquals(1, resumeBridge.permissionRequests)
+            resumeBridge.granted = true
+            resumeHost.onHostResumed()
+            assertEquals(ShizukuControlHost.ALLOWED, resumedAttempt.await())
 
-            bridge.binderAlive = false
-            bridge.deliverBinderDead()
-            assertEquals(ShizukuControlHost.SERVER_STOPPED, attempt.await())
+            val deathBridge = FakeShizukuBridge(installed = true, binderAlive = true, granted = false)
+            val deathHost = newHost(deathBridge, dispatcher)
+            val deadAttempt = async(dispatcher) { deathHost.requestAccess() }
+            runCurrent()
+            assertEquals(1, deathBridge.permissionRequests)
+            deathBridge.binderAlive = false
+            deathBridge.deliverBinderDead()
+            assertEquals(ShizukuControlHost.SERVER_STOPPED, deadAttempt.await())
         }
 
     @Test
-    fun `host resume resolves pending permission granted in Shizuku app`() =
+    fun `stalled or cancelled helper binding unbinds and allows clean retry`() =
         runTest {
             val dispatcher = StandardTestDispatcher(testScheduler)
-            val bridge = FakeShizukuBridge(installed = true, binderAlive = true, granted = false)
-            val host =
-                ShizukuControlHost(
-                    bridge = bridge,
-                    mainDispatcher = dispatcher,
-                    foregroundSurfaceOverride = { true },
-                )
-            bridge.onBind = { host.onHelperConnected(FakeDeviceControl()) }
+            val timeoutBridge = FakeShizukuBridge(installed = true, binderAlive = true, granted = true)
+            val timeoutHost = newHost(timeoutBridge, dispatcher, bindTimeoutMillis = 500L)
 
-            val attempt = async(dispatcher) { host.requestAccess() }
-            runCurrent()
-            assertEquals(1, bridge.permissionRequests)
-
-            bridge.granted = true
-            host.onHostResumed()
-            assertEquals(ShizukuControlHost.ALLOWED, attempt.await())
-        }
-
-    @Test
-    fun `stalled helper binding times out and allows retry`() =
-        runTest {
-            val dispatcher = StandardTestDispatcher(testScheduler)
-            val bridge = FakeShizukuBridge(installed = true, binderAlive = true, granted = true)
-            val host =
-                ShizukuControlHost(
-                    bridge = bridge,
-                    mainDispatcher = dispatcher,
-                    bindTimeoutMillis = 500L,
-                    foregroundSurfaceOverride = { true },
-                )
-
-            val firstAttempt = async(dispatcher) { host.requestAccess() }
+            val timedOut = async(dispatcher) { timeoutHost.requestAccess() }
             advanceTimeBy(600L)
-            assertEquals(ShizukuControlHost.HELPER_TIMEOUT, firstAttempt.await())
-            assertEquals(1, bridge.unbindCalls)
+            assertEquals(ShizukuControlHost.HELPER_TIMEOUT, timedOut.await())
+            assertEquals(1, timeoutBridge.unbindCalls)
+            timeoutBridge.onBind = { timeoutHost.onHelperConnected(FakeDeviceControl()) }
+            assertEquals(ShizukuControlHost.ALLOWED, timeoutHost.requestAccess())
 
-            bridge.onBind = { host.onHelperConnected(FakeDeviceControl()) }
-            assertEquals(ShizukuControlHost.ALLOWED, host.requestAccess())
-        }
-
-    @Test
-    fun `cancelled bind detaches without making the next attempt wait for the old timeout`() =
-        runTest {
-            val bridge = FakeShizukuBridge(installed = true, binderAlive = true, granted = true)
-            val host =
-                ShizukuControlHost(
-                    bridge = bridge,
-                    mainDispatcher = StandardTestDispatcher(testScheduler),
-                    foregroundSurfaceOverride = { true },
-                )
-            val first = async { host.requestAccess() }
+            val cancelBridge = FakeShizukuBridge(installed = true, binderAlive = true, granted = true)
+            val cancelHost = newHost(cancelBridge, dispatcher)
+            val beforeCancel = testScheduler.currentTime
+            val cancelled = async { cancelHost.requestAccess() }
             runCurrent()
-            first.cancel()
+            cancelled.cancel()
             runCurrent()
-            assertEquals(1, bridge.unbindCalls)
-            bridge.onBind = { host.onHelperConnected(FakeDeviceControl()) }
-            assertEquals(ShizukuControlHost.ALLOWED, host.requestAccess())
-            assertEquals(0L, testScheduler.currentTime)
+            assertEquals(1, cancelBridge.unbindCalls)
+            cancelBridge.onBind = { cancelHost.onHelperConnected(FakeDeviceControl()) }
+            assertEquals(ShizukuControlHost.ALLOWED, cancelHost.requestAccess())
+            assertEquals(beforeCancel, testScheduler.currentTime)
         }
 
     @Test
     fun `virtual display lifecycle delegates open, command, and close to Shizuku helper`() =
         runTest {
-            val dispatcher = StandardTestDispatcher(testScheduler)
             val bridge = FakeShizukuBridge(installed = true, binderAlive = true, granted = true)
             val fake = FakeDeviceControl()
-            val host =
-                ShizukuControlHost(
-                    bridge = bridge,
-                    mainDispatcher = dispatcher,
-                    foregroundSurfaceOverride = { true },
-                )
+            val host = newHost(bridge)
             bridge.onBind = { host.onHelperConnected(fake) }
 
             val display = host.VirtualControl(42L)
@@ -237,22 +196,15 @@ class ShizukuControlHostTest {
         }
 
     @Test
-    fun `sticky binder received during init does not synchronously re-enter lazy caller`() =
+    fun `sticky binder received avoids init re-entrancy and delivers subsequent access updates`() =
         runTest {
             val dispatcher = StandardTestDispatcher(testScheduler)
-            val bridge =
-                FakeShizukuBridge(
-                    installed = true,
-                    binderAlive = true,
-                    granted = true,
-                    stickyBinderReceived = true,
-                )
+            val lazyBridge = FakeShizukuBridge(installed = true, binderAlive = true, granted = true, stickyBinderReceived = true)
             var refreshes = 0
-
             lateinit var lazyHolder: Lazy<Pair<ShizukuControlHost, Unit>>
             val lazyHost: ShizukuControlHost by lazy {
                 ShizukuControlHost(
-                    bridge = bridge,
+                    bridge = lazyBridge,
                     mainDispatcher = dispatcher,
                     onAccessChanged = {
                         lazyHolder.value.second
@@ -260,141 +212,92 @@ class ShizukuControlHostTest {
                     },
                 )
             }
-            lazyHolder =
-                lazy {
-                    lazyHost to Unit
-                }
-
+            lazyHolder = lazy { lazyHost to Unit }
             assertEquals(ShizukuControlHost.ALLOWED, lazyHolder.value.first.accessStatus())
             assertEquals(0, refreshes)
-
-            bridge.deliverBinderReceived()
+            lazyBridge.deliverBinderReceived()
             assertEquals(1, refreshes)
-        }
 
-    @Test
-    fun `setOnAccessChanged receives subsequent binder and permission updates`() =
-        runTest {
-            val dispatcher = StandardTestDispatcher(testScheduler)
-            val bridge =
-                FakeShizukuBridge(
-                    installed = true,
-                    binderAlive = true,
-                    granted = false,
-                    stickyBinderReceived = true,
-                )
-            val host = ShizukuControlHost(bridge = bridge, mainDispatcher = dispatcher)
+            val updateBridge = FakeShizukuBridge(installed = true, binderAlive = true, granted = false, stickyBinderReceived = true)
+            val updateHost = ShizukuControlHost(bridge = updateBridge, mainDispatcher = dispatcher)
             var updates = 0
-            host.setOnAccessChanged { updates++ }
-
+            updateHost.setOnAccessChanged { updates++ }
             assertEquals(0, updates)
-            bridge.deliverBinderReceived()
-            bridge.deliverPermissionResult(ShizukuControlHost.PERMISSION_REQUEST_CODE, granted = true)
-            bridge.deliverBinderDead()
+            updateBridge.deliverBinderReceived()
+            updateBridge.deliverPermissionResult(ShizukuControlHost.PERMISSION_REQUEST_CODE, granted = true)
+            updateBridge.deliverBinderDead()
             assertEquals(3, updates)
         }
 
     @Test
-    fun `pre-dispatch recoverable command failure restarts helper and succeeds on retry`() =
+    fun `recoverable command failure auto-restarts helper and respects cooldown`() =
         runTest {
-            val dispatcher = StandardTestDispatcher(testScheduler)
-            val bridge = FakeShizukuBridge(installed = true, binderAlive = true, granted = true)
-            val firstHelper =
-                FakeDeviceControl(
-                    commandHandler = { _, _, _ ->
-                        """{"ok":false,"detail":"touch was not accepted","dispatched":false,"recoverable":true}"""
-                    },
-                )
-            val secondHelper = FakeDeviceControl()
-            val helpers = ArrayDeque(listOf(firstHelper, secondHelper))
-            var now = 1_000L
-            val host =
-                ShizukuControlHost(
-                    bridge = bridge,
-                    mainDispatcher = dispatcher,
-                    clockMillis = { now },
-                    foregroundSurfaceOverride = { true },
-                )
-            bridge.onBind = { host.onHelperConnected(helpers.removeFirst()) }
-
-            host.asTransport().command(ScreenPrimitives.tap(ScreenPoint(100, 200)))
-
-            assertEquals(1, firstHelper.commandCalls)
-            assertEquals(1, secondHelper.commandCalls)
-            assertEquals(1, bridge.unbindRemoveCalls)
-        }
-
-    @Test
-    fun `persistent recoverable failure marks repaired and respects auto-restart cooldown`() =
-        runTest {
-            val dispatcher = StandardTestDispatcher(testScheduler)
-            val bridge = FakeShizukuBridge(installed = true, binderAlive = true, granted = true)
-            val failing = { _: String?, _: String?, _: Long ->
+            val recoverable = { _: String?, _: String?, _: Long ->
                 """{"ok":false,"detail":"touch was not accepted","dispatched":false,"recoverable":true}"""
             }
-            val helpers = ArrayDeque(listOf(FakeDeviceControl(failing), FakeDeviceControl(failing), FakeDeviceControl()))
+
+            // Immediate recovery succeeds on the restarted helper.
+            val quickBridge = FakeShizukuBridge(installed = true, binderAlive = true, granted = true)
+            val firstHelper = FakeDeviceControl(commandHandler = recoverable)
+            val secondHelper = FakeDeviceControl()
+            val quickHelpers = ArrayDeque(listOf(firstHelper, secondHelper))
+            val quickHost = newHost(quickBridge)
+            quickBridge.onBind = { quickHost.onHelperConnected(quickHelpers.removeFirst()) }
+            quickHost.asTransport().command(ScreenPrimitives.tap(ScreenPoint(100, 200)))
+            assertEquals(1, firstHelper.commandCalls)
+            assertEquals(1, secondHelper.commandCalls)
+            assertEquals(1, quickBridge.unbindRemoveCalls)
+
+            // Persistent failure marks repaired, suppresses thrashing during cooldown, and repairs after cooldown.
+            val cooldownBridge = FakeShizukuBridge(installed = true, binderAlive = true, granted = true)
+            val helpers = ArrayDeque(listOf(FakeDeviceControl(recoverable), FakeDeviceControl(recoverable), FakeDeviceControl()))
             var now = 1_000L
-            val host =
-                ShizukuControlHost(
-                    bridge = bridge,
-                    mainDispatcher = dispatcher,
-                    autoRestartCooldownMillis = 30_000L,
-                    clockMillis = { now },
-                    foregroundSurfaceOverride = { true },
-                )
-            bridge.onBind = { host.onHelperConnected(helpers.removeFirst()) }
+            val cooldownHost = newHost(cooldownBridge, autoRestartCooldownMillis = 30_000L, clockMillis = { now })
+            cooldownBridge.onBind = { cooldownHost.onHelperConnected(helpers.removeFirst()) }
 
             val firstFailure =
-                runCatching { host.asTransport().command(ScreenPrimitives.tap(ScreenPoint(10, 20))) }.exceptionOrNull()
+                runCatching { cooldownHost.asTransport().command(ScreenPrimitives.tap(ScreenPoint(10, 20))) }.exceptionOrNull()
                     as PortalCommandFailure
             assertTrue(firstFailure.repaired)
             assertFalse(firstFailure.dispatched)
             assertTrue(firstFailure.recoverable)
             assertEquals("touch was not accepted", firstFailure.detail)
-            assertEquals(1, bridge.unbindRemoveCalls)
+            assertEquals(1, cooldownBridge.unbindRemoveCalls)
 
-            // Immediate follow-up within cooldown does not thrash-restart the helper.
             now += 5_000L
             val secondFailure =
-                runCatching { host.asTransport().command(ScreenPrimitives.tap(ScreenPoint(10, 20))) }.exceptionOrNull()
+                runCatching { cooldownHost.asTransport().command(ScreenPrimitives.tap(ScreenPoint(10, 20))) }.exceptionOrNull()
                     as PortalCommandFailure
             assertFalse(secondFailure.repaired)
-            assertEquals(1, bridge.unbindRemoveCalls)
+            assertEquals(1, cooldownBridge.unbindRemoveCalls)
 
-            // Once cooldown expires, auto-restart repairs cleanly.
             now += 30_000L
-            host.asTransport().command(ScreenPrimitives.tap(ScreenPoint(10, 20)))
-            assertEquals(2, bridge.unbindRemoveCalls)
+            cooldownHost.asTransport().command(ScreenPrimitives.tap(ScreenPoint(10, 20)))
+            assertEquals(2, cooldownBridge.unbindRemoveCalls)
         }
 
     @Test
-    fun `dispatched or non-recoverable failures do not restart helper or duplicate input`() =
+    fun `dispatched, non-recoverable, and legacy failures fail closed without restarting helper`() =
         runTest {
-            val dispatcher = StandardTestDispatcher(testScheduler)
             val bridge = FakeShizukuBridge(installed = true, binderAlive = true, granted = true)
-            val partialHelper =
+            val helper =
                 FakeDeviceControl(
                     commandHandler = { _, _, _ ->
                         """{"ok":false,"detail":"the gesture was only partly delivered","dispatched":true,"recoverable":true}"""
                     },
                 )
-            val host =
-                ShizukuControlHost(
-                    bridge = bridge,
-                    mainDispatcher = dispatcher,
-                    foregroundSurfaceOverride = { true },
-                )
-            bridge.onBind = { host.onHelperConnected(partialHelper) }
+            val host = newHost(bridge)
+            bridge.onBind = { host.onHelperConnected(helper) }
 
             val partial =
                 runCatching { host.asTransport().command(ScreenPrimitives.tap(ScreenPoint(10, 20))) }.exceptionOrNull()
                     as PortalCommandFailure
             assertTrue(partial.dispatched)
             assertFalse(partial.repaired)
-            assertEquals(1, partialHelper.commandCalls)
+            assertEquals(1, helper.commandCalls)
             assertEquals(0, bridge.unbindRemoveCalls)
 
-            partialHelper.commandHandler = { _, _, _ ->
+            helper.commandHandler = { _, _, _ ->
                 """{"ok":false,"detail":"no text field is focused","dispatched":false,"recoverable":false}"""
             }
             val semantic =
@@ -403,22 +306,27 @@ class ShizukuControlHostTest {
             assertFalse(semantic.dispatched)
             assertFalse(semantic.recoverable)
             assertFalse(semantic.repaired)
-            assertEquals(2, partialHelper.commandCalls)
+            assertEquals(2, helper.commandCalls)
+            assertEquals(0, bridge.unbindRemoveCalls)
+
+            // Missing safety flags from a legacy helper fail closed as dispatched and non-recoverable.
+            helper.commandHandler = { _, _, _ -> """{"ok":false,"detail":"legacy error"}""" }
+            val legacy =
+                runCatching { host.asTransport().command(ScreenPrimitives.tap(ScreenPoint(10, 20))) }.exceptionOrNull()
+                    as PortalCommandFailure
+            assertTrue(legacy.dispatched)
+            assertFalse(legacy.recoverable)
+            assertFalse(legacy.repaired)
+            assertEquals(3, helper.commandCalls)
             assertEquals(0, bridge.unbindRemoveCalls)
         }
 
     @Test
-    fun `mid-command remote exception distinguishes helper crash from stopped Shizuku without retrying`() =
+    fun `mid-command remote exception and timeout mark input uncertain without retrying`() =
         runTest {
-            val dispatcher = StandardTestDispatcher(testScheduler)
             val bridge = FakeShizukuBridge(installed = true, binderAlive = true, granted = true)
             val crashingHelper = FakeDeviceControl(commandHandler = { _, _, _ -> throw DeadObjectException() })
-            val host =
-                ShizukuControlHost(
-                    bridge = bridge,
-                    mainDispatcher = dispatcher,
-                    foregroundSurfaceOverride = { true },
-                )
+            val host = newHost(bridge)
             bridge.onBind = { host.onHelperConnected(crashingHelper) }
 
             val helperCrash =
@@ -442,12 +350,33 @@ class ShizukuControlHostTest {
             assertEquals(ShizukuControlHost.SERVER_STOPPED, serverDeath.message)
             assertTrue(serverDeath.inputUncertain)
             assertEquals(1, serverDeathHelper.commandCalls)
+
+            // Mid-command timeout removes the wedged helper so the subsequent command binds a fresh one.
+            val timeoutBridge = FakeShizukuBridge(installed = true, binderAlive = true, granted = true)
+            val wedgedHelper =
+                FakeDeviceControl(
+                    commandHandler = { _, _, _ -> throw ShizukuUnavailableException(ShizukuControlHost.HELPER_TIMEOUT) },
+                )
+            val freshHelper = FakeDeviceControl()
+            val helpers = ArrayDeque(listOf(wedgedHelper, freshHelper))
+            val timeoutHost = newHost(timeoutBridge)
+            timeoutBridge.onBind = { timeoutHost.onHelperConnected(helpers.removeFirst()) }
+
+            val timeoutFailure =
+                runCatching { timeoutHost.asTransport().command(ScreenPrimitives.tap(ScreenPoint(10, 20))) }.exceptionOrNull()
+                    as ShizukuUnavailableException
+            assertEquals(ShizukuControlHost.HELPER_TIMEOUT_DURING_INPUT, timeoutFailure.message)
+            assertTrue(timeoutFailure.inputUncertain)
+            assertEquals(1, wedgedHelper.commandCalls)
+            assertEquals(1, timeoutBridge.unbindRemoveCalls)
+
+            timeoutHost.asTransport().command(ScreenPrimitives.tap(ScreenPoint(10, 20)))
+            assertEquals(1, freshHelper.commandCalls)
         }
 
     @Test
     fun `videoFrame recovers from helper crash when Shizuku server is still running`() =
         runTest {
-            val dispatcher = StandardTestDispatcher(testScheduler)
             val bridge = FakeShizukuBridge(installed = true, binderAlive = true, granted = true)
             val deadHelper = FakeDeviceControl(videoFrameHandler = { _, _ -> throw DeadObjectException() })
             val liveHelper =
@@ -459,15 +388,9 @@ class ShizukuControlHostTest {
                     },
                 )
             val helpers = ArrayDeque(listOf(deadHelper, liveHelper))
-            val host =
-                ShizukuControlHost(
-                    bridge = bridge,
-                    mainDispatcher = dispatcher,
-                    foregroundSurfaceOverride = { true },
-                )
+            val host = newHost(bridge)
             bridge.onBind = { host.onHelperConnected(helpers.removeFirst()) }
 
-            // liveHelper returns dimensions cleanly through withFrameRecovery.
             val frame =
                 host.withFrameRecovery { helper ->
                     val size = IntArray(2)
@@ -518,7 +441,6 @@ class ShizukuControlHostTest {
                 bridge.onBind = { host.onHelperConnected(helpers.removeFirst()) }
                 bridge.onUnbind = { remove -> if (remove) killFrame.countDown() }
 
-                // Prime binding so both calls start on firstHelper.
                 assertEquals(ShizukuControlHost.ALLOWED, host.requestAccess())
 
                 val frameJob =
@@ -544,164 +466,162 @@ class ShizukuControlHostTest {
         }
 
     @Test
-    fun `frame capture error does not kill helper while a command is in flight`() =
+    fun `frame error, timeout, and hung cancellation do not kill helper while a command is in flight`() =
         runBlocking {
             Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { dispatcher ->
-                val bridge = FakeShizukuBridge(installed = true, binderAlive = true, granted = true)
-                val commandEntered = CountDownLatch(1)
-                val finishCommand = CountDownLatch(1)
-                val helper =
-                    FakeDeviceControl(
-                        commandHandler = { _, _, _ ->
-                            commandEntered.countDown()
-                            assertTrue(finishCommand.await(5, TimeUnit.SECONDS))
-                            """{"ok":true}"""
-                        },
-                        videoFrameHandler = { _, _ -> throw IllegalStateException("The screen could not be captured") },
-                    )
-                val host =
-                    ShizukuControlHost(
-                        bridge = bridge,
-                        mainDispatcher = dispatcher,
-                        ipcDispatcher = Dispatchers.IO.limitedParallelism(4),
-                        foregroundSurfaceOverride = { true },
-                    )
-                bridge.onBind = { host.onHelperConnected(helper) }
+                val ipc = Dispatchers.IO.limitedParallelism(4)
 
-                val commandJob = async(dispatcher) { host.asTransport().command(ScreenPrimitives.tap(ScreenPoint(10, 20))) }
-                assertTrue(commandEntered.await(5, TimeUnit.SECONDS))
-
-                val frameResult =
-                    runCatching {
-                        host.withFrameRecovery { bound ->
-                            val size = IntArray(2)
-                            bound.videoFrame(size, 4_000L)
-                            size[0]
-                        }
-                    }
-                assertTrue(frameResult.exceptionOrNull() is IllegalStateException)
-                assertEquals(0, bridge.unbindRemoveCalls)
-
-                finishCommand.countDown()
-                assertTrue(commandJob.await())
-                assertEquals(1, helper.commandCalls)
-            }
-        }
-
-    @Test
-    fun `frame timeout does not kill helper while a command is in flight`() =
-        runBlocking {
-            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { dispatcher ->
-                val bridge = FakeShizukuBridge(installed = true, binderAlive = true, granted = true)
-                val helperMonitor = Any()
-                val commandEntered = CountDownLatch(1)
-                val finishCommand = CountDownLatch(1)
-                val helper =
-                    FakeDeviceControl(
-                        commandHandler = { _, _, _ ->
-                            synchronized(helperMonitor) {
+                // 1. Frame capture exception leaves the helper alive for the in-flight command.
+                run {
+                    val bridge = FakeShizukuBridge(installed = true, binderAlive = true, granted = true)
+                    val commandEntered = CountDownLatch(1)
+                    val finishCommand = CountDownLatch(1)
+                    val helper =
+                        FakeDeviceControl(
+                            commandHandler = { _, _, _ ->
                                 commandEntered.countDown()
                                 assertTrue(finishCommand.await(5, TimeUnit.SECONDS))
                                 """{"ok":true}"""
+                            },
+                            videoFrameHandler = { _, _ -> throw IllegalStateException("The screen could not be captured") },
+                        )
+                    val host =
+                        ShizukuControlHost(
+                            bridge = bridge,
+                            mainDispatcher = dispatcher,
+                            ipcDispatcher = ipc,
+                            foregroundSurfaceOverride = { true },
+                        )
+                    bridge.onBind = { host.onHelperConnected(helper) }
+
+                    val commandJob = async(dispatcher) { host.asTransport().command(ScreenPrimitives.tap(ScreenPoint(10, 20))) }
+                    assertTrue(commandEntered.await(5, TimeUnit.SECONDS))
+
+                    val frameResult =
+                        runCatching {
+                            host.withFrameRecovery { bound ->
+                                val size = IntArray(2)
+                                bound.videoFrame(size, 4_000L)
+                                size[0]
                             }
-                        },
-                        videoFrameHandler = { size, _ ->
-                            synchronized(helperMonitor) {
-                                size?.set(0, 1080)
-                                size?.set(1, 2400)
+                        }
+                    assertTrue(frameResult.exceptionOrNull() is IllegalStateException)
+                    assertEquals(0, bridge.unbindRemoveCalls)
+
+                    finishCommand.countDown()
+                    assertTrue(commandJob.await())
+                    assertEquals(1, helper.commandCalls)
+                }
+
+                // 2. Queued frame timeout does not kill helper while the command holds the monitor.
+                run {
+                    val bridge = FakeShizukuBridge(installed = true, binderAlive = true, granted = true)
+                    val helperMonitor = Any()
+                    val commandEntered = CountDownLatch(1)
+                    val finishCommand = CountDownLatch(1)
+                    val helper =
+                        FakeDeviceControl(
+                            commandHandler = { _, _, _ ->
+                                synchronized(helperMonitor) {
+                                    commandEntered.countDown()
+                                    assertTrue(finishCommand.await(5, TimeUnit.SECONDS))
+                                    """{"ok":true}"""
+                                }
+                            },
+                            videoFrameHandler = { size, _ ->
+                                synchronized(helperMonitor) {
+                                    size?.set(0, 1080)
+                                    size?.set(1, 2400)
+                                    null
+                                }
+                            },
+                        )
+                    val host =
+                        ShizukuControlHost(
+                            bridge = bridge,
+                            mainDispatcher = dispatcher,
+                            ipcDispatcher = ipc,
+                            frameTimeoutMillis = 20L,
+                            ipcGraceMillis = 20L,
+                            foregroundSurfaceOverride = { true },
+                        )
+                    bridge.onBind = { host.onHelperConnected(helper) }
+
+                    val commandJob = async(dispatcher) { host.asTransport().command(ScreenPrimitives.tap(ScreenPoint(10, 20))) }
+                    assertTrue(commandEntered.await(5, TimeUnit.SECONDS))
+
+                    val frameJob =
+                        async(dispatcher) {
+                            host.withFrameRecovery { bound ->
+                                val size = IntArray(2)
+                                bound.videoFrame(size, 20L)
+                                size[0] to size[1]
+                            }
+                        }
+
+                    Thread.sleep(80L)
+                    assertEquals(0, bridge.unbindRemoveCalls)
+                    assertTrue(commandJob.isActive)
+
+                    finishCommand.countDown()
+                    assertTrue(commandJob.await())
+                    assertEquals(1080 to 2400, frameJob.await())
+                    assertEquals(0, bridge.unbindRemoveCalls)
+                    assertEquals(1, helper.commandCalls)
+                }
+
+                // 3. Hung frame cancellation does not kill helper while a command is in flight.
+                run {
+                    val bridge = FakeShizukuBridge(installed = true, binderAlive = true, granted = true)
+                    val commandEntered = CountDownLatch(1)
+                    val finishCommand = CountDownLatch(1)
+                    val frameEntered = CountDownLatch(1)
+                    val now = AtomicLong(1_000L)
+                    val helper =
+                        FakeDeviceControl(
+                            commandHandler = { _, _, _ ->
+                                commandEntered.countDown()
+                                assertTrue(finishCommand.await(5, TimeUnit.SECONDS))
+                                """{"ok":true}"""
+                            },
+                            videoFrameHandler = { _, _ ->
+                                frameEntered.countDown()
+                                assertTrue(finishCommand.await(5, TimeUnit.SECONDS))
                                 null
+                            },
+                        )
+                    val host =
+                        ShizukuControlHost(
+                            bridge = bridge,
+                            mainDispatcher = dispatcher,
+                            ipcDispatcher = ipc,
+                            hungCancelMillis = 2_500L,
+                            helperExitMillis = 0L,
+                            clockMillis = now::get,
+                            foregroundSurfaceOverride = { true },
+                        )
+                    bridge.onBind = { host.onHelperConnected(helper) }
+
+                    val commandJob = async(dispatcher) { host.asTransport().command(ScreenPrimitives.tap(ScreenPoint(10, 20))) }
+                    assertTrue(commandEntered.await(5, TimeUnit.SECONDS))
+
+                    val frameJob =
+                        async(dispatcher) {
+                            host.withFrameRecovery { bound ->
+                                bound.videoFrame(IntArray(2), 4_000L)
+                                1
                             }
-                        },
-                    )
-                val host =
-                    ShizukuControlHost(
-                        bridge = bridge,
-                        mainDispatcher = dispatcher,
-                        ipcDispatcher = Dispatchers.IO.limitedParallelism(4),
-                        frameTimeoutMillis = 20L,
-                        ipcGraceMillis = 20L,
-                        foregroundSurfaceOverride = { true },
-                    )
-                bridge.onBind = { host.onHelperConnected(helper) }
-
-                val commandJob = async(dispatcher) { host.asTransport().command(ScreenPrimitives.tap(ScreenPoint(10, 20))) }
-                assertTrue(commandEntered.await(5, TimeUnit.SECONDS))
-
-                val frameJob =
-                    async(dispatcher) {
-                        host.withFrameRecovery { bound ->
-                            val size = IntArray(2)
-                            bound.videoFrame(size, 20L)
-                            size[0] to size[1]
                         }
-                    }
+                    assertTrue(frameEntered.await(5, TimeUnit.SECONDS))
+                    now.addAndGet(3_000L)
+                    frameJob.cancel()
+                    frameJob.join()
+                    assertEquals(0, bridge.unbindRemoveCalls)
 
-                // Let the queued frame call exceed frameTimeoutMillis + ipcGraceMillis while the command still holds the monitor.
-                Thread.sleep(80L)
-                assertEquals(0, bridge.unbindRemoveCalls)
-                assertTrue(commandJob.isActive)
-
-                finishCommand.countDown()
-                assertTrue(commandJob.await())
-                assertEquals(1080 to 2400, frameJob.await())
-                assertEquals(0, bridge.unbindRemoveCalls)
-                assertEquals(1, helper.commandCalls)
-            }
-        }
-
-    @Test
-    fun `hung frame cancellation does not kill helper while a command is in flight`() =
-        runBlocking {
-            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { dispatcher ->
-                val bridge = FakeShizukuBridge(installed = true, binderAlive = true, granted = true)
-                val commandEntered = CountDownLatch(1)
-                val finishCommand = CountDownLatch(1)
-                val frameEntered = CountDownLatch(1)
-                val now = AtomicLong(1_000L)
-                val helper =
-                    FakeDeviceControl(
-                        commandHandler = { _, _, _ ->
-                            commandEntered.countDown()
-                            assertTrue(finishCommand.await(5, TimeUnit.SECONDS))
-                            """{"ok":true}"""
-                        },
-                        videoFrameHandler = { _, _ ->
-                            frameEntered.countDown()
-                            assertTrue(finishCommand.await(5, TimeUnit.SECONDS))
-                            null
-                        },
-                    )
-                val host =
-                    ShizukuControlHost(
-                        bridge = bridge,
-                        mainDispatcher = dispatcher,
-                        ipcDispatcher = Dispatchers.IO.limitedParallelism(4),
-                        hungCancelMillis = 2_500L,
-                        helperExitMillis = 0L,
-                        clockMillis = now::get,
-                        foregroundSurfaceOverride = { true },
-                    )
-                bridge.onBind = { host.onHelperConnected(helper) }
-
-                val commandJob = async(dispatcher) { host.asTransport().command(ScreenPrimitives.tap(ScreenPoint(10, 20))) }
-                assertTrue(commandEntered.await(5, TimeUnit.SECONDS))
-
-                val frameJob =
-                    async(dispatcher) {
-                        host.withFrameRecovery { bound ->
-                            bound.videoFrame(IntArray(2), 4_000L)
-                            1
-                        }
-                    }
-                assertTrue(frameEntered.await(5, TimeUnit.SECONDS))
-                now.addAndGet(3_000L)
-                frameJob.cancel()
-                frameJob.join()
-                assertEquals(0, bridge.unbindRemoveCalls)
-
-                finishCommand.countDown()
-                assertTrue(commandJob.await())
-                assertEquals(0, bridge.unbindRemoveCalls)
+                    finishCommand.countDown()
+                    assertTrue(commandJob.await())
+                    assertEquals(0, bridge.unbindRemoveCalls)
+                }
             }
         }
 
@@ -780,7 +700,6 @@ class ShizukuControlHostTest {
     @Test
     fun `post-restart retry aborts without resending when canRetry turns false`() =
         runTest {
-            val dispatcher = StandardTestDispatcher(testScheduler)
             val bridge = FakeShizukuBridge(installed = true, binderAlive = true, granted = true)
             val firstHelper =
                 FakeDeviceControl(
@@ -791,12 +710,7 @@ class ShizukuControlHostTest {
             val secondHelper = FakeDeviceControl()
             val helpers = ArrayDeque(listOf(firstHelper, secondHelper))
             var stillActive = true
-            val host =
-                ShizukuControlHost(
-                    bridge = bridge,
-                    mainDispatcher = dispatcher,
-                    foregroundSurfaceOverride = { true },
-                )
+            val host = newHost(bridge)
             bridge.onBind = { host.onHelperConnected(helpers.removeFirst()) }
             bridge.onUnbind = { remove -> if (remove) stillActive = false }
 
@@ -805,33 +719,6 @@ class ShizukuControlHostTest {
             assertEquals(1, firstHelper.commandCalls)
             assertEquals(0, secondHelper.commandCalls)
             assertEquals(1, bridge.unbindRemoveCalls)
-        }
-
-    @Test
-    fun `missing reply safety flags fail closed without retrying`() =
-        runTest {
-            val dispatcher = StandardTestDispatcher(testScheduler)
-            val bridge = FakeShizukuBridge(installed = true, binderAlive = true, granted = true)
-            val legacyHelper =
-                FakeDeviceControl(
-                    commandHandler = { _, _, _ -> """{"ok":false,"detail":"legacy error"}""" },
-                )
-            val host =
-                ShizukuControlHost(
-                    bridge = bridge,
-                    mainDispatcher = dispatcher,
-                    foregroundSurfaceOverride = { true },
-                )
-            bridge.onBind = { host.onHelperConnected(legacyHelper) }
-
-            val failure =
-                runCatching { host.asTransport().command(ScreenPrimitives.tap(ScreenPoint(10, 20))) }.exceptionOrNull()
-                    as PortalCommandFailure
-            assertTrue(failure.dispatched)
-            assertFalse(failure.recoverable)
-            assertFalse(failure.repaired)
-            assertEquals(1, legacyHelper.commandCalls)
-            assertEquals(0, bridge.unbindRemoveCalls)
         }
 
     @Test
@@ -863,50 +750,6 @@ class ShizukuControlHostTest {
             tracker.probe(ShizukuControlHost.ALLOWED, virtualDisplay = false).health,
         )
     }
-
-    @Test
-    fun `mid-command timeout removes wedged helper and marks input uncertain`() =
-        runTest {
-            val dispatcher = StandardTestDispatcher(testScheduler)
-            val bridge = FakeShizukuBridge(installed = true, binderAlive = true, granted = true)
-            val wedgedHelper =
-                FakeDeviceControl(
-                    commandHandler = { _, _, _ -> throw ShizukuUnavailableException(ShizukuControlHost.HELPER_TIMEOUT) },
-                )
-            val freshHelper = FakeDeviceControl()
-            val helpers = ArrayDeque(listOf(wedgedHelper, freshHelper))
-            val host =
-                ShizukuControlHost(
-                    bridge = bridge,
-                    mainDispatcher = dispatcher,
-                    foregroundSurfaceOverride = { true },
-                )
-            bridge.onBind = { host.onHelperConnected(helpers.removeFirst()) }
-
-            val failure =
-                runCatching { host.asTransport().command(ScreenPrimitives.tap(ScreenPoint(10, 20))) }.exceptionOrNull()
-                    as ShizukuUnavailableException
-            assertEquals(ShizukuControlHost.HELPER_TIMEOUT_DURING_INPUT, failure.message)
-            assertTrue(failure.inputUncertain)
-            assertEquals(1, wedgedHelper.commandCalls)
-            assertEquals(1, bridge.unbindRemoveCalls)
-
-            // Subsequent command gets a fresh helper instead of reusing the wedged one.
-            host.asTransport().command(ScreenPrimitives.tap(ScreenPoint(10, 20)))
-            assertEquals(1, freshHelper.commandCalls)
-        }
-
-    @Test
-    fun `manual restart fails fast with SERVER_STOPPED when Shizuku is down`() =
-        runTest {
-            val dispatcher = StandardTestDispatcher(testScheduler)
-            val bridge = FakeShizukuBridge(installed = true, binderAlive = false, granted = false)
-            val host = ShizukuControlHost(bridge = bridge, mainDispatcher = dispatcher)
-
-            val failure = runCatching { host.restartHelper() }.exceptionOrNull() as ShizukuUnavailableException
-            assertEquals(ShizukuControlHost.SERVER_STOPPED, failure.message)
-            assertEquals(0, bridge.unbindCalls)
-        }
 
     @Test
     fun `user service retry and failure encoding policies classify dispatched and semantic failures`() {

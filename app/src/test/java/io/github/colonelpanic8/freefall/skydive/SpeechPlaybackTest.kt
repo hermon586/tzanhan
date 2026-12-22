@@ -15,7 +15,7 @@ import java.util.Locale
 
 class SpeechPlaybackTest {
     @Test
-    fun `stopping playback invalidates callbacks including a scheduled echo tail`() =
+    fun `stopping or failed replacement invalidates stale callbacks and releases microphone`() =
         runTest {
             val states = mutableListOf<Boolean>()
             val playback = SpeechPlayback(this, {}, states::add)
@@ -32,21 +32,17 @@ class SpeechPlaybackTest {
             advanceUntilIdle()
             assertEquals(listOf(true, false, true, false), states)
             assertNull(playback.activeId)
-        }
 
-    @Test
-    fun `a failed replacement releases the microphone and stale completions are ignored`() =
-        runTest {
-            val states = mutableListOf<Boolean>()
-            val playback = SpeechPlayback(this, {}, states::add)
-            playback.start(15) { true }
-            val first = playback.activeId
-            playback.start(5) { false }
-            playback.finished(first)
+            val replacementStates = mutableListOf<Boolean>()
+            val replacement = SpeechPlayback(this, {}, replacementStates::add)
+            replacement.start(15) { true }
+            val replaced = replacement.activeId
+            replacement.start(5) { false }
+            replacement.finished(replaced)
             advanceUntilIdle()
-            assertNull(playback.activeId)
-            assertEquals(false, states.last())
-            assertEquals(1, states.count { !it })
+            assertNull(replacement.activeId)
+            assertEquals(false, replacementStates.last())
+            assertEquals(1, replacementStates.count { !it })
         }
 
     @Test
@@ -61,11 +57,6 @@ class SpeechPlaybackTest {
             assertNull(playback.activeId)
             assertEquals(listOf(true, false), states)
         }
-
-    @Test
-    fun `listening audio always uses voice recognition source`() {
-        assertEquals(MediaRecorder.AudioSource.VOICE_RECOGNITION, LISTENING_AUDIO_SOURCE)
-    }
 
     @Test
     fun `audio focus lease stays balanced across overlapping utterances and failures`() =
@@ -129,7 +120,8 @@ class SpeechPlaybackTest {
         }
 
     @Test
-    fun `selectSpeechLocale picks Hebrew for Hebrew or mixed replies and English for Latin on Hebrew phones`() {
+    fun `listening uses voice recognition source and selects locale by script`() {
+        assertEquals(MediaRecorder.AudioSource.VOICE_RECOGNITION, LISTENING_AUDIO_SOURCE)
         assertEquals(HEBREW_SPEECH_LOCALE, selectSpeechLocale("שלום מה נשמע?", Locale.US))
         assertEquals(HEBREW_SPEECH_LOCALE, selectSpeechLocale("WhatsApp: שלחתי הודעה", Locale.US))
         assertEquals(Locale.US, selectSpeechLocale("Sent the message.", Locale.US))

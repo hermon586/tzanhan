@@ -83,7 +83,7 @@ class SkydiveSignaling(
                     .authorize(Request.Builder().url(endpointUrl))
                     .header("User-Agent", "Skydive/1.0 (macOS) SkydiveEvents/1")
                     .header("OAI-Client-Version", "26.1213.1002518")
-                    .post(payload(offer, goal, display, supportsPinch).toString().toRequestBody("application/json".toMediaType()))
+                    .post(payload(offer, goal, display, supportsPinch).toString().toRequestBody(JSON_MEDIA_TYPE))
                     .build()
             val submitted = AtomicBoolean()
             val client =
@@ -186,4 +186,8 @@ class SkydiveSignaling(
                 put("sdp", offer)
             }
         }
+
+    private companion object {
+        val JSON_MEDIA_TYPE = "application/json".toMediaType()
+    }
 }

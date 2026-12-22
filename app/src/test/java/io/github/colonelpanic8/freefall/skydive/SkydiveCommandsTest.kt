@@ -13,14 +13,19 @@ import org.junit.Test
 import kotlin.math.hypot
 
 class SkydiveCommandsTest {
-    private val commands = SkydiveCommands(SkydiveDisplay(640, 1152, 1080, 1920))
+    private val display = SkydiveDisplay(640, 1152, 1080, 1920)
+    private val commands = SkydiveCommands(display)
 
-    private fun parse(body: String) = commands.parse(Json.parseToJsonElement(body).jsonObject)
+    private fun json(body: String) = Json.parseToJsonElement(body).jsonObject
+
+    private fun textJson(text: String) = json("""{"type":"computer.text","text":"$text"}""")
+
+    private fun parse(body: String) = commands.parse(json(body))
 
     private fun input(body: String) = (parse(body) as ScreenCommand.Input).command
 
     @Test
-    fun `drag and long press scale image pixels to the phone screen`() {
+    fun `drag, long press, and mouse-down drags scale image pixels to Android swipes`() {
         parse("""{"type":"computer.move","x":{"absolute":160},"y":{"absolute":576}}""")
         assertEquals(
             ScreenPrimitives.swipe(ScreenPoint(270, 960), ScreenPoint(270, 960), ScreenPrimitives.LONG_PRESS_MS),
@@ -31,10 +36,7 @@ class SkydiveCommandsTest {
             input("""{"type":"computer.drag","to":{"x":{"relative":320},"y":{"absolute":288}}}"""),
         )
         assertEquals(ScreenPrimitives.tap(ScreenPoint(810, 480)), input("""{"type":"computer.click"}"""))
-    }
 
-    @Test
-    fun `a drag sent as mouse down and move becomes one Android swipe on release`() {
         parse("""{"type":"computer.move","x":320,"y":990}""")
         assertEquals(ScreenCommand.Move, parse("""{"type":"computer.drag"}"""))
         assertEquals(ScreenCommand.Move, parse("""{"type":"computer.move","y":210}"""))
@@ -88,20 +90,15 @@ class SkydiveCommandsTest {
     }
 
     @Test
-    fun `ink accepts mixed point encodings and anchors relative coordinates`() {
-        val stroke =
-            parse("""{"type":"computer.ink","tool":"pen2","points":["120,240",["+40","+80"],{"x":{"relative":20},"y":320}]}""")
-                as ScreenCommand.Draw
-        val mark = stroke.ink as SkydiveInk.Mark
-        assertEquals(listOf(InkPoint(120f, 240f), InkPoint(160f, 320f), InkPoint(180f, 320f)), mark.points)
+    fun `ink strokes and anchored replies parse mixed point encodings and reject malformed ink`() {
+        fun mark(body: String) = (parse(body) as ScreenCommand.Draw).ink as SkydiveInk.Mark
+
+        val stroke = mark("""{"type":"computer.ink","tool":"pen2","points":["120,240",["+40","+80"],{"x":{"relative":20},"y":320}]}""")
+        assertEquals(listOf(InkPoint(120f, 240f), InkPoint(160f, 320f), InkPoint(180f, 320f)), stroke.points)
         assertEquals(SkydiveInk.Clear, (parse("""{"type":"annotations.clear"}""") as ScreenCommand.Draw).ink)
         val refused = runCatching { parse("""{"type":"computer.ink","tool":"pen2","points":["+40,+80"]}""") }.exceptionOrNull()
         assertEquals("a relative point with nothing drawn before it", (refused as SkydiveRejected).reason)
-    }
 
-    @Test
-    fun `a reply is drawn from any anchor the service gives it`() {
-        fun mark(body: String) = (parse(body) as ScreenCommand.Draw).ink as SkydiveInk.Mark
         mark("""{"type":"computer.ink","tool":"pen","points":["100,200","300,200"]}""")
         assertEquals(
             listOf(InkPoint(300f, 240f)),
@@ -114,9 +111,9 @@ class SkydiveCommandsTest {
         assertEquals(listOf(InkPoint(12f, 34f)), mark("""{"type":"computer.ink","tool":"text","text":"Hi","x":12,"y":34}""").points)
         assertEquals("Here", mark("""{"type":"computer.ink","text":"Here","size":"medium","points":["30,90"]}""").label)
         assertEquals("Wi-Fi", mark("""{"type":"computer.ink","tool":"callout","label":"Wi-Fi","at":{"x":5,"y":6}}""").label)
-        val stroke = mark("""{"type":"computer.ink","tool":"highlighter","size":90000,"points":[[-900,5000],[20,30]]}""")
-        assertEquals(null, stroke.label)
-        assertEquals(2304f, stroke.size)
+        val highlighter = mark("""{"type":"computer.ink","tool":"highlighter","size":90000,"points":[[-900,5000],[20,30]]}""")
+        assertEquals(null, highlighter.label)
+        assertEquals(2304f, highlighter.size)
         for ((body, reason) in listOf(
             """{"type":"computer.ink","tool":"text1","points":["1,2"]}""" to "a label without text",
             """{"type":"computer.ink","tool":"pen"}""" to "ink without points",
@@ -135,8 +132,8 @@ class SkydiveCommandsTest {
             """{"type":"drawing.text","text":"Here","at":"invalid"}""",
             """{"type":"annotations.text","label_text":"Here","anchor":["20","30"]}""",
         )) {
-            val decoder = SkydiveCommands(SkydiveDisplay(640, 1152, 1080, 1920))
-            val reply = (decoder.parse(Json.parseToJsonElement(body).jsonObject) as ScreenCommand.Draw).ink as SkydiveInk.Mark
+            val decoder = SkydiveCommands(display)
+            val reply = (decoder.parse(json(body)) as ScreenCommand.Draw).ink as SkydiveInk.Mark
             assertEquals("Here", reply.label)
             val point = reply.points.single()
             assertTrue(point.x in 0f..640f && point.y in 0f..1152f)
@@ -148,7 +145,7 @@ class SkydiveCommandsTest {
     fun `only hangup ends the session and malformed or off screen input is refused`() {
         assertEquals(ScreenCommand.Finished, parse("""{"type":"computer.stop"}"""))
         assertEquals(ScreenCommand.Hangup, parse("""{"type":"computer.hangup"}"""))
-        for (json in listOf(
+        for (bad in listOf(
             """{"type":"computer.click","x":320,"y":1152}""",
             """{"type":"computer.click","x":641,"y":42}""",
             """{"type":"computer.click","x":2}""",
@@ -156,17 +153,17 @@ class SkydiveCommandsTest {
             """{"type":"computer.press","key":"a","modifiers":["ctrl"]}""",
             """{"type":"computer.move","x":{"relative":15,"absolute":33}}""",
         )) {
-            assertTrue(json, runCatching { parse(json) }.isFailure)
+            assertTrue(bad, runCatching { parse(bad) }.isFailure)
         }
     }
 
     @Test
-    fun `local @ff zoom commands become symmetric pinch gestures inside safe bounds`() {
-        val pinchCommands = SkydiveCommands(SkydiveDisplay(640, 1152, 1080, 1920), supportsPinch = true)
+    fun `local @ff zoom, apps, and notifications gestures map to safe pinch and global actions`() {
+        val pinchCommands = SkydiveCommands(display, supportsPinch = true)
 
-        fun parsePinch(body: String) = pinchCommands.parse(Json.parseToJsonElement(body).jsonObject) as ScreenCommand.Input
+        fun parsePinch(text: String) = pinchCommands.parse(textJson(text)) as ScreenCommand.Input
 
-        val zoomIn = parsePinch("""{"type":"computer.text","text":"@ff zoom in"}""")
+        val zoomIn = parsePinch("@ff zoom in")
         assertEquals("pinch", zoomIn.command.method)
         assertEquals("pinch", zoomIn.kind)
         val inVisual = zoomIn.visual as InputVisual.Pinch
@@ -177,7 +174,7 @@ class SkydiveCommandsTest {
         assertEquals(540, (inVisual.startA.x + inVisual.startB.x) / 2)
         assertEquals(960, (inVisual.startA.y + inVisual.startB.y) / 2)
 
-        val zoomOut = parsePinch("""{"type":"computer.text","text":"@ff zoom out 160,288 large"}""")
+        val zoomOut = parsePinch("@ff zoom out 160,288 large")
         val outVisual = zoomOut.visual as InputVisual.Pinch
         assertFalse(outVisual.zoomIn)
         assertEquals(160, pinchCommands.x)
@@ -196,7 +193,7 @@ class SkydiveCommandsTest {
             assertTrue("y=${point.y} stays inside safe margin", point.y in 115..1805)
         }
 
-        val edgeZoom = parsePinch("""{"type":"computer.text","text":"@ff zoom in 40 576 small"}""")
+        val edgeZoom = parsePinch("@ff zoom in 40 576 small")
         val edgeVisual = edgeZoom.visual as InputVisual.Pinch
         assertEquals(
             300,
@@ -208,11 +205,25 @@ class SkydiveCommandsTest {
             assertTrue("x=${point.x} stays inside safe margin", point.x in 65..1015)
             assertTrue("y=${point.y} stays inside safe margin", point.y in 115..1805)
         }
+
+        val virtualCommands = SkydiveCommands(SkydiveDisplay(576, 1280, 720, 1600), supportsPinch = true)
+        val appsJson = textJson("@ff apps")
+        assertTrue(virtualCommands.isLocalGesture(appsJson))
+        assertEquals(
+            ScreenPrimitives.global(ScreenPrimitives.GLOBAL_HOME),
+            (virtualCommands.parse(appsJson) as ScreenCommand.Input).command,
+        )
+
+        val notifJson = textJson("@ff notifications")
+        assertTrue(pinchCommands.isLocalGesture(notifJson))
+        val notif = pinchCommands.parse(notifJson) as ScreenCommand.Input
+        assertEquals(ScreenPrimitives.global(ScreenPrimitives.GLOBAL_NOTIFICATIONS), notif.command)
+        assertEquals("notifications", notif.kind)
     }
 
     @Test
     fun `malformed @ff requests fail locally without typing while normal text still types`() {
-        val pinchCommands = SkydiveCommands(SkydiveDisplay(640, 1152, 1080, 1920), supportsPinch = true)
+        val pinchCommands = SkydiveCommands(display, supportsPinch = true)
         for (bad in listOf(
             "@ff",
             "@ff unknown",
@@ -222,139 +233,61 @@ class SkydiveCommandsTest {
             "@ff zoom in 100,200 extra",
             "@ff zoom in small large",
         )) {
-            val json = Json.parseToJsonElement("""{"type":"computer.text","text":"$bad"}""").jsonObject
-            assertTrue(bad, pinchCommands.isLocalGesture(json))
-            assertTrue(bad, runCatching { pinchCommands.parse(json) }.exceptionOrNull() is SkydiveRejected)
+            val payload = textJson(bad)
+            assertTrue(bad, pinchCommands.isLocalGesture(payload))
+            assertTrue(bad, runCatching { pinchCommands.parse(payload) }.exceptionOrNull() is SkydiveRejected)
         }
-        val handle = Json.parseToJsonElement("""{"type":"computer.text","text":"@ffuser"}""").jsonObject
+        val handle = textJson("@ffuser")
         assertFalse(pinchCommands.isLocalGesture(handle))
         assertEquals(ScreenPrimitives.inputCommand("@ffuser", false), (pinchCommands.parse(handle) as ScreenCommand.Input).command)
 
         // When pinch is disabled (e.g. Portal route), @ff is not intercepted.
-        val literal = Json.parseToJsonElement("""{"type":"computer.text","text":"@ff zoom in"}""").jsonObject
+        val literal = textJson("@ff zoom in")
         assertFalse(commands.isLocalGesture(literal))
         assertEquals(ScreenPrimitives.inputCommand("@ff zoom in", false), (commands.parse(literal) as ScreenCommand.Input).command)
     }
 
     @Test
-    fun `apps shortcut uses the same display-scoped action as Home`() {
-        val commands = SkydiveCommands(SkydiveDisplay(576, 1280, 720, 1600), supportsPinch = true)
-        val json = Json.parseToJsonElement("""{"type":"computer.text","text":"@ff apps"}""").jsonObject
-        assertTrue(commands.isLocalGesture(json))
-        assertEquals(ScreenPrimitives.global(ScreenPrimitives.GLOBAL_HOME), (commands.parse(json) as ScreenCommand.Input).command)
-    }
-
-    @Test
-    fun `local @ff notifications command dispatches global notifications action`() {
-        val pinchCommands = SkydiveCommands(SkydiveDisplay(640, 1152, 1080, 1920), supportsPinch = true)
-        val json = Json.parseToJsonElement("""{"type":"computer.text","text":"@ff notifications"}""").jsonObject
-        assertTrue(pinchCommands.isLocalGesture(json))
-        val parsed = pinchCommands.parse(json) as ScreenCommand.Input
-        assertEquals(ScreenPrimitives.global(ScreenPrimitives.GLOBAL_NOTIFICATIONS), parsed.command)
-        assertEquals("notifications", parsed.kind)
-    }
-
-    @Test
-    fun `local @ff background and screen commands parse display switches preserving Hebrew tasks`() {
-        val pinchCommands = SkydiveCommands(SkydiveDisplay(640, 1152, 1080, 1920), supportsPinch = true)
-        val bgJson = Json.parseToJsonElement("""{"type":"computer.text","text":"@ff background שלח הודעה לדני בווצאפ"}""").jsonObject
-        assertFalse(pinchCommands.isLocalGesture(bgJson))
-        assertEquals(
-            ScreenCommand.SwitchDisplay(background = true, task = "שלח הודעה לדני בווצאפ"),
-            pinchCommands.parse(bgJson),
-        )
-
-        val fgJson = Json.parseToJsonElement("""{"type":"computer.text","text":"@ff screen"}""").jsonObject
-        assertFalse(pinchCommands.isLocalGesture(fgJson))
-        assertEquals(
-            ScreenCommand.SwitchDisplay(background = false, task = ""),
-            pinchCommands.parse(fgJson),
-        )
-
-        val aliasJson = Json.parseToJsonElement("""{"type":"computer.text","text":"@ff virtual Open WhatsApp"}""").jsonObject
-        assertFalse(pinchCommands.isLocalGesture(aliasJson))
-        assertEquals(
-            ScreenCommand.SwitchDisplay(background = true, task = "Open WhatsApp"),
-            pinchCommands.parse(aliasJson),
-        )
-    }
-
-    @Test
-    fun `local @ff open commands parse app launch queries and reject blank names`() {
-        val pinchCommands = SkydiveCommands(SkydiveDisplay(640, 1152, 1080, 1920), supportsPinch = true)
-        val openHebrew = Json.parseToJsonElement("""{"type":"computer.text","text":"@ff open ווצאפ"}""").jsonObject
-        assertFalse(pinchCommands.isLocalGesture(openHebrew))
-        assertEquals(ScreenCommand.OpenApp("ווצאפ"), pinchCommands.parse(openHebrew))
-
-        val launchEnglish = Json.parseToJsonElement("""{"type":"computer.text","text":"@ff launch Waze"}""").jsonObject
-        assertFalse(pinchCommands.isLocalGesture(launchEnglish))
-        assertEquals(ScreenCommand.OpenApp("Waze"), pinchCommands.parse(launchEnglish))
-
-        val missingName = Json.parseToJsonElement("""{"type":"computer.text","text":"@ff open"}""").jsonObject
-        assertTrue(runCatching { pinchCommands.parse(missingName) }.exceptionOrNull() is SkydiveRejected)
-    }
-
-    @Test
-    fun `local @ff superpowers and memory commands parse cleanly without blocking on video frames`() {
-        val pinchCommands = SkydiveCommands(SkydiveDisplay(640, 1152, 1080, 1920), supportsPinch = true)
+    fun `local @ff display switches, app launches, superpowers, and memory commands parse cleanly`() {
+        val pinchCommands = SkydiveCommands(display, supportsPinch = true)
 
         fun parseText(text: String): ScreenCommand {
-            val json = Json.parseToJsonElement("""{"type":"computer.text","text":"$text"}""").jsonObject
-            assertFalse(text, pinchCommands.isLocalGesture(json))
-            return pinchCommands.parse(json)
+            val payload = textJson(text)
+            assertFalse(text, pinchCommands.isLocalGesture(payload))
+            return pinchCommands.parse(payload)
         }
 
         assertEquals(
-            ScreenCommand.LocalAction(LocalPhoneAction.Navigate("עזריאלי תל אביב")),
-            parseText("@ff navigate עזריאלי תל אביב"),
+            ScreenCommand.SwitchDisplay(background = true, task = "שלח הודעה לדני בווצאפ"),
+            parseText("@ff background שלח הודעה לדני בווצאפ"),
         )
-        assertEquals(
-            ScreenCommand.LocalAction(LocalPhoneAction.WhatsApp("דני", "יוצא עכשיו")),
-            parseText("@ff whatsapp דני | יוצא עכשיו"),
-        )
-        assertEquals(
-            ScreenCommand.LocalAction(LocalPhoneAction.Call("אמא")),
-            parseText("@ff call אמא"),
-        )
-        assertEquals(
-            ScreenCommand.LocalAction(LocalPhoneAction.Timer(600, "פסטה")),
-            parseText("@ff timer 10 פסטה"),
-        )
-        assertEquals(
-            ScreenCommand.LocalAction(LocalPhoneAction.Timer(45, "")),
-            parseText("@ff timer 45s"),
-        )
-        assertEquals(
-            ScreenCommand.LocalAction(LocalPhoneAction.Alarm(7, 30, "עבודה")),
-            parseText("@ff alarm 07:30 עבודה"),
-        )
-        assertEquals(
-            ScreenCommand.LocalAction(LocalPhoneAction.Torch(true)),
-            parseText("@ff torch on"),
-        )
-        assertEquals(
-            ScreenCommand.LocalAction(LocalPhoneAction.Volume("up")),
-            parseText("@ff volume up"),
-        )
+        assertEquals(ScreenCommand.SwitchDisplay(background = false, task = ""), parseText("@ff screen"))
+        assertEquals(ScreenCommand.SwitchDisplay(background = true, task = "Open WhatsApp"), parseText("@ff virtual Open WhatsApp"))
+
+        assertEquals(ScreenCommand.OpenApp("ווצאפ"), parseText("@ff open ווצאפ"))
+        assertEquals(ScreenCommand.OpenApp("Waze"), parseText("@ff launch Waze"))
+        assertTrue(runCatching { pinchCommands.parse(textJson("@ff open")) }.exceptionOrNull() is SkydiveRejected)
+
+        assertEquals(ScreenCommand.LocalAction(LocalPhoneAction.Navigate("עזריאלי תל אביב")), parseText("@ff navigate עזריאלי תל אביב"))
+        assertEquals(ScreenCommand.LocalAction(LocalPhoneAction.WhatsApp("דני", "יוצא עכשיו")), parseText("@ff whatsapp דני | יוצא עכשיו"))
+        assertEquals(ScreenCommand.LocalAction(LocalPhoneAction.Call("אמא")), parseText("@ff call אמא"))
+        assertEquals(ScreenCommand.LocalAction(LocalPhoneAction.Timer(600, "פסטה")), parseText("@ff timer 10 פסטה"))
+        assertEquals(ScreenCommand.LocalAction(LocalPhoneAction.Timer(45, "")), parseText("@ff timer 45s"))
+        assertEquals(ScreenCommand.LocalAction(LocalPhoneAction.Alarm(7, 30, "עבודה")), parseText("@ff alarm 07:30 עבודה"))
+        assertEquals(ScreenCommand.LocalAction(LocalPhoneAction.Torch(true)), parseText("@ff torch on"))
+        assertEquals(ScreenCommand.LocalAction(LocalPhoneAction.Volume("up")), parseText("@ff volume up"))
         assertEquals(
             ScreenCommand.LocalAction(LocalPhoneAction.Remember("חניה", "קומה -2 B14")),
             parseText("@ff remember חניה = קומה -2 B14"),
         )
-        assertEquals(
-            ScreenCommand.LocalAction(LocalPhoneAction.Forget("חניה")),
-            parseText("@ff forget חניה"),
-        )
+        assertEquals(ScreenCommand.LocalAction(LocalPhoneAction.Forget("חניה")), parseText("@ff forget חניה"))
 
         // Portal route (supportsPinch=false) with background switching intercepts @ff without typing literally.
-        val portalCommands =
-            SkydiveCommands(
-                SkydiveDisplay(640, 1152, 1080, 1920),
-                supportsPinch = false,
-                supportsBackgroundSwitch = true,
-            )
-        val bgJson = Json.parseToJsonElement("""{"type":"computer.text","text":"@ff background check"}""").jsonObject
-        assertEquals(ScreenCommand.SwitchDisplay(background = true, task = "check"), portalCommands.parse(bgJson))
-        val unsupportedZoom = Json.parseToJsonElement("""{"type":"computer.text","text":"@ff zoom in"}""").jsonObject
-        assertTrue(runCatching { portalCommands.parse(unsupportedZoom) }.exceptionOrNull() is SkydiveRejected)
+        val portalCommands = SkydiveCommands(display, supportsPinch = false, supportsBackgroundSwitch = true)
+        assertEquals(
+            ScreenCommand.SwitchDisplay(background = true, task = "check"),
+            portalCommands.parse(textJson("@ff background check")),
+        )
+        assertTrue(runCatching { portalCommands.parse(textJson("@ff zoom in")) }.exceptionOrNull() is SkydiveRejected)
     }
 }

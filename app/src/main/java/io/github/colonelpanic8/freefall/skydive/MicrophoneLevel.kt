@@ -16,6 +16,8 @@ internal class MicrophoneLevel {
     @Volatile var hasSignal = false
         private set
 
+    @Volatile var computeLevel = true
+
     fun reset() {
         level = 0f
         hasSignal = false
@@ -26,6 +28,22 @@ internal class MicrophoneLevel {
         bytes: Int,
     ) {
         val end = minOf(bytes, buffer.limit())
+        if (end < 2) return
+        if (!computeLevel) {
+            sampleCount++
+            level = 0f
+            if (!hasSignal) {
+                var index = 0
+                while (index + 1 < end) {
+                    if (buffer.get(index).toInt() != 0 || buffer.get(index + 1).toInt() != 0) {
+                        hasSignal = true
+                        break
+                    }
+                    index += 2
+                }
+            }
+            return
+        }
         var power = 0.0
         var index = 0
         while (index + 1 < end) {

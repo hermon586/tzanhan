@@ -409,7 +409,7 @@ internal class SkydiveCommands(
                 .replace(',', ' ')
                 .replace('(', ' ')
                 .replace(')', ' ')
-                .split(Regex("\\s+"))
+                .split(WHITESPACE_REGEX)
                 .filter { it.isNotEmpty() }
         val numbers = mutableListOf<Double>()
         var scale: PinchScale? = null
@@ -688,6 +688,7 @@ internal class SkydiveCommands(
 
     private companion object {
         const val INNER_SPAN_FRACTION = 0.14
+        val WHITESPACE_REGEX = Regex("\\s+")
         val SQRT_HALF = sqrt(0.5)
         val OTHER_BUTTONS = setOf("right", "middle")
         val CHORDED = setOf("computer.drag", "computer.scroll", "computer.text", "computer.press", "computer.hotkey")

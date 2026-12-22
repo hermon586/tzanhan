@@ -20,6 +20,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import androidx.annotation.RequiresApi
 import io.github.colonelpanic8.freefall.skydive.ScreenFrame
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -77,6 +78,7 @@ internal object AccessibilityTextLogic {
 
 class FreefallAccessibilityService : AccessibilityService() {
     private val captureMutex = Mutex()
+    private val screenshotExecutor = Dispatchers.Default.asExecutor()
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -141,7 +143,7 @@ class FreefallAccessibilityService : AccessibilityService() {
             suspendCancellableCoroutine { continuation ->
                 takeScreenshot(
                     Display.DEFAULT_DISPLAY,
-                    mainExecutor,
+                    screenshotExecutor,
                     object : TakeScreenshotCallback {
                         override fun onSuccess(screenshot: ScreenshotResult) {
                             val buffer = screenshot.hardwareBuffer
@@ -350,25 +352,33 @@ class FreefallAccessibilityService : AccessibilityService() {
 
             KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
                 val node = findFocusedEditableNode() ?: return false
-                if (Build.VERSION.SDK_INT >= 30 &&
-                    node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
-                ) {
-                    true
-                } else {
-                    handleTextInput("\n", clear = false)
+                try {
+                    if (Build.VERSION.SDK_INT >= 30 &&
+                        node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                    ) {
+                        true
+                    } else {
+                        handleTextInputOnNode(node, "\n", clear = false)
+                    }
+                } finally {
+                    recycleNode(node)
                 }
             }
 
             KeyEvent.KEYCODE_DEL -> {
                 val node = findFocusedEditableNode() ?: return false
-                val existing = currentNodeText(node)
-                val updated =
-                    AccessibilityTextLogic.backspaceText(
-                        existing = existing,
-                        selectionStart = node.textSelectionStart,
-                        selectionEnd = node.textSelectionEnd,
-                    )
-                setNodeText(node, updated)
+                try {
+                    val existing = currentNodeText(node)
+                    val updated =
+                        AccessibilityTextLogic.backspaceText(
+                            existing = existing,
+                            selectionStart = node.textSelectionStart,
+                            selectionEnd = node.textSelectionEnd,
+                        )
+                    setNodeText(node, updated)
+                } finally {
+                    recycleNode(node)
+                }
             }
 
             else -> {
@@ -381,6 +391,18 @@ class FreefallAccessibilityService : AccessibilityService() {
         clear: Boolean,
     ): Boolean {
         val node = findFocusedEditableNode() ?: return false
+        return try {
+            handleTextInputOnNode(node, text, clear)
+        } finally {
+            recycleNode(node)
+        }
+    }
+
+    private fun handleTextInputOnNode(
+        node: AccessibilityNodeInfo,
+        text: String,
+        clear: Boolean,
+    ): Boolean {
         val existing = currentNodeText(node)
         val updated =
             AccessibilityTextLogic.mergeText(
@@ -447,12 +469,16 @@ class FreefallAccessibilityService : AccessibilityService() {
     private fun findFocusedEditableNode(): AccessibilityNodeInfo? {
         findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let { focused ->
             if (focused.isEditable) return focused
+            recycleNode(focused)
         }
+        var activeWindowId = -1
         rootInActiveWindow?.let { root ->
+            activeWindowId = root.windowId
             findEditableInTree(root)?.let { return it }
         }
         val windowList = windows ?: return null
         for (window in windowList) {
+            if (activeWindowId != -1 && window.id == activeWindowId) continue
             val root = window.root ?: continue
             findEditableInTree(root)?.let { return it }
         }
@@ -468,14 +494,29 @@ class FreefallAccessibilityService : AccessibilityService() {
             val current = queue.removeFirst()
             visited++
             if (current.isEditable && current.isVisibleToUser) {
-                if (current.isFocused) return current
+                if (current.isFocused) {
+                    recycleNode(fallbackEditable)
+                    while (queue.isNotEmpty()) recycleNode(queue.removeFirst())
+                    return current
+                }
                 if (fallbackEditable == null) fallbackEditable = current
             }
             for (i in 0 until current.childCount) {
                 current.getChild(i)?.let(queue::addLast)
             }
+            if (current !== fallbackEditable) {
+                recycleNode(current)
+            }
         }
+        while (queue.isNotEmpty()) recycleNode(queue.removeFirst())
         return fallbackEditable
+    }
+
+    private fun recycleNode(node: AccessibilityNodeInfo?) {
+        if (node != null && Build.VERSION.SDK_INT < 33) {
+            @Suppress("DEPRECATION")
+            node.recycle()
+        }
     }
 
     private fun PortalCommand.intParam(
@@ -513,7 +554,7 @@ class FreefallAccessibilityService : AccessibilityService() {
                 ) ?: return false
             val target = ComponentName(context.applicationContext, FreefallAccessibilityService::class.java)
             return enabled
-                .split(':')
+                .splitToSequence(':')
                 .mapNotNull(ComponentName::unflattenFromString)
                 .any { it == target }
         }

@@ -64,17 +64,19 @@ class PortalClient(
             .callTimeout(12, TimeUnit.SECONDS)
             .build()
 
+    private val healthHttp by lazy {
+        http
+            .newBuilder()
+            .connectTimeout(HEALTH_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
+            .callTimeout(HEALTH_TIMEOUT_MILLIS * 2, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
     suspend fun health(): PortalHealth {
         val credential = token().trim()
         if (credential.isBlank()) return PortalHealth.UNAUTHORIZED
-        val probe =
-            http
-                .newBuilder()
-                .connectTimeout(HEALTH_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
-                .callTimeout(HEALTH_TIMEOUT_MILLIS * 2, TimeUnit.MILLISECONDS)
-                .build()
         val call =
-            probe.newCall(
+            healthHttp.newCall(
                 Request
                     .Builder()
                     .url(checkNotNull(origin.resolve("/version")))
@@ -123,7 +125,7 @@ class PortalClient(
     override suspend fun screenshot(): ByteArray {
         val bytes = request("/screenshot?hideOverlay=true")
         val png =
-            if (bytes.take(8).toByteArray().contentEquals(PNG_SIGNATURE)) {
+            if (hasPngSignature(bytes)) {
                 bytes
             } else {
                 val encoded =
@@ -134,8 +136,13 @@ class PortalClient(
                     }
                 Base64.decode(encoded)
             }
-        require(png.size >= 24 && png.copyOfRange(0, 8).contentEquals(PNG_SIGNATURE)) { "Invalid PNG" }
-        require(png.copyOfRange(12, 16).toString(Charsets.US_ASCII) == "IHDR") { "Missing PNG header" }
+        require(png.size >= 24 && hasPngSignature(png)) { "Invalid PNG" }
+        require(
+            png[12] == 'I'.code.toByte() &&
+                png[13] == 'H'.code.toByte() &&
+                png[14] == 'D'.code.toByte() &&
+                png[15] == 'R'.code.toByte(),
+        ) { "Missing PNG header" }
         return png
     }
 
@@ -154,7 +161,7 @@ class PortalClient(
         val credential = token().trim()
         check(credential.isNotBlank()) { "Provision the Portal bearer token in Freefall settings." }
         val builder = Request.Builder().url(checkNotNull(origin.resolve(path))).header("Authorization", "Bearer $credential")
-        if (params != null) builder.post(asciiJson(params).toRequestBody("application/json".toMediaType()))
+        if (params != null) builder.post(asciiJson(params).toRequestBody(JSON_MEDIA_TYPE))
         val call = http.newCall(builder.build())
         return suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation { call.cancel() }
@@ -191,7 +198,16 @@ class PortalClient(
         val ALLOWED_METHODS = setOf("tap", "swipe", "global", "keyboard/key", "keyboard/input")
         const val MAX_RESPONSE_BYTES = 24L * 1024 * 1024
         const val HEALTH_TIMEOUT_MILLIS = 750L
+        val JSON_MEDIA_TYPE = "application/json".toMediaType()
         val PNG_SIGNATURE = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)
+
+        private fun hasPngSignature(bytes: ByteArray): Boolean {
+            if (bytes.size < PNG_SIGNATURE.size) return false
+            for (i in PNG_SIGNATURE.indices) {
+                if (bytes[i] != PNG_SIGNATURE[i]) return false
+            }
+            return true
+        }
 
         fun asciiJson(value: JsonObject) =
             buildString {

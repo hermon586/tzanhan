@@ -9,6 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -42,6 +44,9 @@ data class NotificationItem(
  * them even while the phone is locked.
  */
 class FreefallNotificationListener : NotificationListenerService() {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val refreshRunnable = Runnable { refreshFromSystem() }
+
     override fun onListenerConnected() {
         super.onListenerConnected()
         activeListener = this
@@ -61,20 +66,27 @@ class FreefallNotificationListener : NotificationListenerService() {
     }
 
     private fun clearListener() {
+        mainHandler.removeCallbacks(refreshRunnable)
         if (activeListener !== this) return
         activeListener = null
         mutableNotifications.value = emptyList()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        if (mutableNotifications.subscriptionCount.value > 0) refreshFromSystem()
+        if (mutableNotifications.subscriptionCount.value > 0) scheduleRefresh()
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
-        if (mutableNotifications.subscriptionCount.value > 0) refreshFromSystem()
+        if (mutableNotifications.subscriptionCount.value > 0) scheduleRefresh()
+    }
+
+    private fun scheduleRefresh() {
+        mainHandler.removeCallbacks(refreshRunnable)
+        mainHandler.postDelayed(refreshRunnable, REFRESH_DEBOUNCE_MS)
     }
 
     private fun refreshFromSystem() {
+        mainHandler.removeCallbacks(refreshRunnable)
         if (activeListener !== this) return
         val raw = runCatching { activeNotifications }.getOrNull()
         if (raw == null || !isPermissionGranted(this)) {
@@ -132,6 +144,8 @@ class FreefallNotificationListener : NotificationListenerService() {
         private const val TAG = "FreefallNotifListener"
         private const val MAX_SNAPSHOT_ITEMS = 25
         private const val MAX_PROMPT_TEXT_CHARS = 140
+        private const val REFRESH_DEBOUNCE_MS = 100L
+        private val WHITESPACE_REGEX = Regex("\\s+")
 
         @Volatile
         private var activeListener: FreefallNotificationListener? = null
@@ -282,7 +296,7 @@ class FreefallNotificationListener : NotificationListenerService() {
             raw: String,
             maxChars: Int,
         ): String {
-            val collapsed = raw.replace(Regex("\\s+"), " ").trim()
+            val collapsed = raw.replace(WHITESPACE_REGEX, " ").trim()
             return if (collapsed.length <= maxChars) collapsed else collapsed.take(maxChars - 1).trimEnd() + "…"
         }
 

@@ -122,6 +122,11 @@ internal class FreefallHudOverlay(
     private val density = windowContext.resources.displayMetrics.density
     private val touchSlop = ViewConfiguration.get(windowContext).scaledTouchSlop
     private val longPressTimeoutMs = ViewConfiguration.getLongPressTimeout().toLong()
+    private val typefaceMedium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    private val typefaceMediumBold = Typeface.create("sans-serif-medium", Typeface.BOLD)
+    private var cachedInsetOrientation = Configuration.ORIENTATION_UNDEFINED
+    private var cachedStatusBarHeight = 0
+    private var cachedNavBarHeight = 0
 
     private var root: HudRootView? = null
     private var params: WindowManager.LayoutParams? = null
@@ -187,13 +192,24 @@ internal class FreefallHudOverlay(
         detail: ScreenDetail? = null,
     ): Boolean {
         if (!overlayPermissionGranted(windowContext)) return false
+        val alreadyOpen = root != null
+        val previousMode = mode
+        val stateChanged =
+            !alreadyOpen ||
+                previousMode == HudMode.BANNER ||
+                this.statusText != status ||
+                this.tone != tone ||
+                this.micActive != micActive ||
+                this.micLevel !== level ||
+                this.hasWarning != hasWarning ||
+                this.lastActionText != lastAction
         this.statusText = status
         this.tone = tone
         this.micActive = micActive
         this.micLevel = level
         this.hasWarning = hasWarning
         this.lastActionText = lastAction
-        if (root == null) {
+        if (!alreadyOpen) {
             restorePosition()
             if (!autoPlaced && !userDragged && detail != null) {
                 pickInitialSlot(detail)
@@ -206,7 +222,9 @@ internal class FreefallHudOverlay(
         if (tone == HudTone.ACTING || hasWarning) {
             if (mode == HudMode.BEAD) mode = HudMode.PILL
         }
-        render()
+        if (stateChanged || mode != previousMode) {
+            render()
+        }
         scheduleAutoCollapse()
         return true
     }
@@ -474,7 +492,7 @@ internal class FreefallHudOverlay(
                 textAlignment = View.TEXT_ALIGNMENT_TEXT_START
                 setTextColor(if (hasWarning) OverlayPalette.AMBER else OverlayPalette.TEXT)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                typeface = typefaceMedium
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 maxWidth = dp(138)
@@ -544,7 +562,7 @@ internal class FreefallHudOverlay(
                 textAlignment = View.TEXT_ALIGNMENT_TEXT_START
                 setTextColor(if (hasWarning && cardPage == HudCardPage.REPLY) OverlayPalette.AMBER else OverlayPalette.TEXT)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                typeface = typefaceMedium
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 setPadding(dp(8), 0, dp(6), 0)
@@ -711,7 +729,7 @@ internal class FreefallHudOverlay(
                 setText(R.string.hud_reasoning_effort)
                 setTextColor(OverlayPalette.MUTED)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                typeface = typefaceMediumBold
                 letterSpacing = 0.06f
             },
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
@@ -721,7 +739,7 @@ internal class FreefallHudOverlay(
                 setText(R.string.hud_next_session)
                 setTextColor(OverlayPalette.MUTED)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                typeface = typefaceMedium
             },
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT),
         )
@@ -780,7 +798,7 @@ internal class FreefallHudOverlay(
                 setText(R.string.hud_rest_as)
                 setTextColor(OverlayPalette.TEXT)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                typeface = typefaceMedium
             },
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
         )
@@ -804,7 +822,7 @@ internal class FreefallHudOverlay(
                 gravity = Gravity.CENTER
                 setTextColor(OverlayPalette.ACCENT)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                typeface = typefaceMediumBold
                 setOnClickListener { actions.onOpenSettings() }
             }
         card.addView(allSettings, LinearLayout.LayoutParams(innerWidth, dp(42)))
@@ -840,7 +858,7 @@ internal class FreefallHudOverlay(
                     gravity = Gravity.CENTER
                     setTextColor(if (isSelected) OverlayPalette.TOGGLE_ON_TEXT else OverlayPalette.MUTED)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    typeface = typefaceMediumBold
                     maxLines = 1
                     background =
                         GradientDrawable().apply {
@@ -876,7 +894,7 @@ internal class FreefallHudOverlay(
                 text = label
                 setTextColor(OverlayPalette.TEXT)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                typeface = typefaceMedium
             },
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
         )
@@ -908,7 +926,7 @@ internal class FreefallHudOverlay(
                 textAlignment = View.TEXT_ALIGNMENT_TEXT_START
                 setTextColor(if (bannerIsError) OverlayPalette.ERROR_BORDER else OverlayPalette.TEXT)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                typeface = typefaceMedium
             }
         container.addView(titleView, LinearLayout.LayoutParams(bannerWidth - dp(32), LinearLayout.LayoutParams.WRAP_CONTENT))
 
@@ -1213,15 +1231,24 @@ internal class FreefallHudOverlay(
     private fun isLandscape() = windowContext.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     @SuppressLint("DiscouragedApi", "InternalInsetResource")
-    private fun statusBarHeight(): Int {
-        val id = windowContext.resources.getIdentifier("status_bar_height", "dimen", "android")
-        return if (id > 0) windowContext.resources.getDimensionPixelSize(id) else dp(28)
+    private fun ensureCachedInsets() {
+        val orientation = windowContext.resources.configuration.orientation
+        if (orientation == cachedInsetOrientation) return
+        cachedInsetOrientation = orientation
+        val statusId = windowContext.resources.getIdentifier("status_bar_height", "dimen", "android")
+        cachedStatusBarHeight = if (statusId > 0) windowContext.resources.getDimensionPixelSize(statusId) else dp(28)
+        val navId = windowContext.resources.getIdentifier("navigation_bar_height", "dimen", "android")
+        cachedNavBarHeight = if (navId > 0) windowContext.resources.getDimensionPixelSize(navId) else dp(24)
     }
 
-    @SuppressLint("DiscouragedApi", "InternalInsetResource")
+    private fun statusBarHeight(): Int {
+        ensureCachedInsets()
+        return cachedStatusBarHeight
+    }
+
     private fun navBarHeight(): Int {
-        val id = windowContext.resources.getIdentifier("navigation_bar_height", "dimen", "android")
-        return if (id > 0) windowContext.resources.getDimensionPixelSize(id) else dp(24)
+        ensureCachedInsets()
+        return cachedNavBarHeight
     }
 
     private fun dp(value: Int) = (value * density).roundToInt()
@@ -1314,12 +1341,15 @@ internal class FreefallHudOverlay(
             dotPaint.color = color
             val left = cx - 7.5f * density
             val right = cx + 7.5f * density
-            val ys = floatArrayOf(cy - 5f * density, cy, cy + 5f * density)
-            val knobs = floatArrayOf(cx - 2.5f * density, cx + 3f * density, cx - 1f * density)
-            for (i in 0..2) {
-                canvas.drawLine(left, ys[i], right, ys[i], strokePaint)
-                canvas.drawCircle(knobs[i], ys[i], 2.2f * density, dotPaint)
-            }
+            val dotRadius = 2.2f * density
+            val y0 = cy - 5f * density
+            val y2 = cy + 5f * density
+            canvas.drawLine(left, y0, right, y0, strokePaint)
+            canvas.drawCircle(cx - 2.5f * density, y0, dotRadius, dotPaint)
+            canvas.drawLine(left, cy, right, cy, strokePaint)
+            canvas.drawCircle(cx + 3f * density, cy, dotRadius, dotPaint)
+            canvas.drawLine(left, y2, right, y2, strokePaint)
+            canvas.drawCircle(cx - 1f * density, y2, dotRadius, dotPaint)
         }
     }
 
@@ -1354,7 +1384,19 @@ internal class FreefallHudOverlay(
         private var levelSource: (() -> Float)? = null
         private var currentTone = HudTone.LISTENING
         private var attached = false
-        private val redraw = Runnable { if (attached && levelSource != null) invalidate() }
+        private var allSilent = false
+        private val redraw: Runnable =
+            object : Runnable {
+                override fun run() {
+                    val source = levelSource
+                    if (!attached || !isShown || source == null) return
+                    if (allSilent && source() < SILENCE_THRESHOLD) {
+                        postDelayed(this, SILENT_POLL_MS)
+                        return
+                    }
+                    invalidate()
+                }
+            }
 
         fun update(
             source: (() -> Float)?,
@@ -1362,6 +1404,7 @@ internal class FreefallHudOverlay(
         ) {
             levelSource = source
             currentTone = tone
+            allSilent = false
             removeCallbacks(redraw)
             invalidate()
         }
@@ -1369,7 +1412,7 @@ internal class FreefallHudOverlay(
         override fun onAttachedToWindow() {
             super.onAttachedToWindow()
             attached = true
-            if (levelSource != null) invalidate()
+            if (levelSource != null && isShown) invalidate()
         }
 
         override fun onDetachedFromWindow() {
@@ -1378,11 +1421,35 @@ internal class FreefallHudOverlay(
             super.onDetachedFromWindow()
         }
 
+        override fun onVisibilityChanged(
+            changedView: View,
+            visibility: Int,
+        ) {
+            super.onVisibilityChanged(changedView, visibility)
+            syncPolling()
+        }
+
+        override fun onWindowVisibilityChanged(visibility: Int) {
+            super.onWindowVisibilityChanged(visibility)
+            syncPolling()
+        }
+
+        private fun syncPolling() {
+            if (!attached || !isShown || levelSource == null) {
+                removeCallbacks(redraw)
+            } else {
+                allSilent = false
+                removeCallbacks(redraw)
+                invalidate()
+            }
+        }
+
         override fun onDraw(canvas: Canvas) {
             val cx = width / 2f
             val cy = height / 2f
             val source = levelSource
             if (source == null) {
+                allSilent = false
                 pen.style = Paint.Style.FILL
                 pen.color = OverlayPalette.AMBER
                 val r = minOf(width, height) * 0.13f
@@ -1398,12 +1465,13 @@ internal class FreefallHudOverlay(
             pen.color = if (currentTone == HudTone.ACTING) OverlayPalette.ORANGE else OverlayPalette.ACCENT
             var silent = true
             for (i in samples.indices) {
-                if (samples[i] >= 0.01f) silent = false
+                if (samples[i] >= SILENCE_THRESHOLD) silent = false
                 val x = startX + barAreaW * (i + 0.5f) / samples.size
                 val half = height * (0.05f + samples[i] * 0.22f)
                 canvas.drawLine(x, cy - half, x, cy + half, pen)
             }
-            if (attached) {
+            allSilent = silent
+            if (attached && isShown) {
                 removeCallbacks(redraw)
                 postDelayed(redraw, if (silent) SILENT_POLL_MS else ACTIVE_POLL_MS)
             }
@@ -1412,6 +1480,7 @@ internal class FreefallHudOverlay(
         private companion object {
             const val ACTIVE_POLL_MS = 80L
             const val SILENT_POLL_MS = 250L
+            const val SILENCE_THRESHOLD = 0.01f
         }
     }
 
