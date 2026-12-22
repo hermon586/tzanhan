@@ -2,6 +2,8 @@ package io.github.colonelpanic8.freefall.ui
 
 import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,7 +24,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -31,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -38,7 +40,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.colonelpanic8.freefall.auth.ChatGptAccount
@@ -127,349 +128,348 @@ internal fun OnboardingScreen(
                     .padding(innerPadding),
             contentAlignment = Alignment.TopCenter,
         ) {
-            Column(
-                modifier =
-                    Modifier
-                        .widthIn(max = 520.dp)
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
-            ) {
-                // Step progress header
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+            Column(Modifier.widthIn(max = 520.dp).fillMaxSize()) {
+                val stepScroll = key(step) { rememberScrollState() }
+                Column(
+                    modifier =
+                        Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(stepScroll)
+                            .padding(horizontal = 20.dp, vertical = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        FreefallMark(size = 30.dp)
-                        Text(
-                            text = "צנחן",
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                        )
-                    }
-                    Text(
-                        text = "שלב ${step.number} מתוך 4",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = colors.primary,
-                    )
-                }
-
-                // Segmented progress bar
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    OnboardingStep.entries.forEach { item ->
-                        Box(
-                            modifier =
-                                Modifier
-                                    .weight(1f)
-                                    .height(5.dp)
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(
-                                        if (item.number <= step.number) colors.primary else colors.surfaceContainerHighest,
-                                    ),
-                        )
-                    }
-                }
-
-                when (step) {
-                    OnboardingStep.SIGN_IN -> {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "ברוכים הבאים לצנחן",
-                                style = MaterialTheme.typography.headlineSmall,
-                            )
-                            Text(
-                                text = "עוזר AI קולי בעברית שרואה את המסך ופועל בטלפון בשבילך. בכמה צעדים קצרים נסיים להקים הכול.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.onSurfaceVariant,
-                            )
-                        }
-                        SignInCard(
-                            signInState = signInState,
-                            onStartSignIn = onStartSignIn,
-                            onCancelSignIn = onCancelSignIn,
-                        )
-                    }
-
-                    OnboardingStep.PERMISSIONS -> {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "מיקרופון והתראות",
-                                style = MaterialTheme.typography.headlineSmall,
-                            )
-                            Text(
-                                text = "לחיצה אחת בתוך האפליקציה כדי שתוכל לדבר עם צנחן ולראות כשהסשן פעיל.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.onSurfaceVariant,
-                            )
-                        }
-                        SurfaceGroup {
-                            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                                OnboardingBullet(
-                                    title = "מיקרופון",
-                                    subtitle = "לדיבור בעברית מעל כל אפליקציה ובנהיגה.",
-                                )
-                                HorizontalDivider(color = colors.outlineVariant)
-                                OnboardingBullet(
-                                    title = "התראות סשן",
-                                    subtitle = "לשמירה על חיבור יציב ברקע וכיבוי מהיר מווילון ההתראות.",
-                                )
-                                Button(
-                                    onClick = {
-                                        askedCorePermissions = true
-                                        onRequestCorePermissions()
-                                    },
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                                    shape = MaterialTheme.shapes.small,
-                                ) {
-                                    Text("אשר מיקרופון והתראות", style = MaterialTheme.typography.labelLarge)
-                                }
-                                if (askedCorePermissions && !microphoneGranted) {
-                                    TextButton(
-                                        onClick = { context.openAppDetailsSettings() },
-                                        modifier = Modifier.align(Alignment.CenterHorizontally),
-                                    ) {
-                                        Text("לא קפץ חלון אישור? פתח פרטי אפליקציה")
-                                    }
-                                }
-                                TextButton(
-                                    onClick = {
-                                        skippedMic = true
-                                        onSkipMicrophone()
-                                    },
-                                    modifier = Modifier.align(Alignment.CenterHorizontally),
-                                ) {
-                                    Text("אמשיך בלי מיקרופון (הקלדה בלבד)")
-                                }
-                            }
-                        }
-                    }
-
-                    OnboardingStep.SCREEN_CONTROL -> {
-                        val shizukuInstalled =
-                            shizukuSupported &&
-                                screenControl.shizukuAccess != null &&
-                                screenControl.shizukuAccess != ShizukuControlHost.NOT_INSTALLED
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "שליטה במסך",
-                                style = MaterialTheme.typography.headlineSmall,
-                            )
-                            Text(
-                                text =
-                                    if (Build.VERSION.SDK_INT >= 30) {
-                                        "הפעל את שירות הנגישות המובנה כדי שצנחן יראה את המסך וילחץ/יקליד בשבילך, בלי אפליקציות חיצוניות."
-                                    } else {
-                                        "חבר שרת Portal מקומי כדי שצנחן יראה את המסך וילחץ/יקליד בשבילך."
-                                    },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.onSurfaceVariant,
-                            )
-                        }
-                        SurfaceGroup {
-                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                if (Build.VERSION.SDK_INT >= 30) {
-                                    Button(
-                                        onClick = onOpenAccessibilitySettings,
-                                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                                        shape = MaterialTheme.shapes.small,
-                                    ) {
-                                        Text("הפעל נגישות מובנית", style = MaterialTheme.typography.labelLarge)
-                                    }
-                                    Text(
-                                        text = "חפש ברשימה את 'שליטה מובנית במסך (צנחן)' והדלק. כשתחזור, נמשיך אוטומטית.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.onSurfaceVariant,
-                                    )
-                                } else {
-                                    Text(
-                                        text = "באנדרואיד 10 ומטה שליטה במסך פועלת דרך שרת Portal מקומי בהגדרות.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = colors.onSurfaceVariant,
-                                    )
-                                    Button(
-                                        onClick = onOpenAdvancedSettings,
-                                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                                        shape = MaterialTheme.shapes.small,
-                                    ) {
-                                        Text("הגדר Portal", style = MaterialTheme.typography.labelLarge)
-                                    }
-                                }
-
-                                if (Build.VERSION.SDK_INT >= 33) {
-                                    HorizontalDivider(color = colors.outlineVariant)
-                                    Row(
-                                        modifier =
-                                            Modifier
-                                                .fillMaxWidth()
-                                                .clickable { showRestrictedGuide = !showRestrictedGuide }
-                                                .padding(vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Text(
-                                            text = "המתג חסום באפור ('הגדרה מוגבלת')?",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = colors.primary,
-                                        )
-                                        Icon(
-                                            if (showRestrictedGuide) KeyboardArrowUpIcon else KeyboardArrowDownIcon,
-                                            contentDescription = null,
-                                            tint = colors.primary,
-                                        )
-                                    }
-                                    AnimatedVisibility(visible = showRestrictedGuide) {
-                                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                            Text(
-                                                text =
-                                                    "באנדרואיד 13+ אפליקציות שהותקנו מ־APK נחסמות עד אישור חד־פעמי: " +
-                                                        "אחרי שראית את הודעת החסימה בנגישות, לחץ כאן ← 3 נקודות (⋮) למעלה ← " +
-                                                        "'אפשר הגדרות מוגבלות' ← חזור להפעיל נגישות.",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = colors.onSurfaceVariant,
-                                            )
-                                            FilledTonalButton(
-                                                onClick = { context.openAppDetailsSettings() },
-                                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                                                shape = MaterialTheme.shapes.small,
-                                            ) {
-                                                Text("פתח פרטי אפליקציה", style = MaterialTheme.typography.labelLarge)
-                                            }
-                                        }
-                                    }
-                                }
-
-                                if (shizukuInstalled) {
-                                    HorizontalDivider(color = colors.outlineVariant)
-                                    TextButton(
-                                        onClick = {
-                                            if (screenControl.shizukuAccess == ShizukuControlHost.SERVER_STOPPED) {
-                                                onOpenShizuku()
-                                            } else {
-                                                onRequestShizuku()
-                                            }
-                                        },
-                                        modifier = Modifier.align(Alignment.CenterHorizontally),
-                                    ) {
-                                        Text("או התחבר דרך Shizuku שכבר מותקן")
-                                    }
-                                }
-                                HorizontalDivider(color = colors.outlineVariant)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    if (Build.VERSION.SDK_INT >= 30) {
-                                        TextButton(onClick = onOpenAdvancedSettings) {
-                                            Text("הגדרות מתקדמות")
-                                        }
-                                    }
-                                    TextButton(onClick = { skippedScreenControl = true }) {
-                                        Text("אגדיר אחר כך")
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    OnboardingStep.EXTRAS -> {
-                        val shortcutsReady = contactsGranted && callGranted
-                        val shortcutsSubtitle =
-                            when {
-                                shortcutsReady -> "אנשי קשר וחיוג ישיר מאושרים."
-                                contactsGranted -> "אנשי קשר מאושרים · חסר אישור לחיוג ישיר."
-                                callGranted -> "חיוג ישיר מאושר · חסר אישור לאנשי קשר."
-                                else -> "מאשר אנשי קשר וחיוג ישיר בלחיצה אחת."
-                            }
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "מוכן לדרך!",
-                                style = MaterialTheme.typography.headlineSmall,
-                            )
-                            Text(
-                                text = "אלו תוספות אופציונליות. אפשר להפעיל עכשיו או לדלג ולהפעיל בכל רגע בהגדרות.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.onSurfaceVariant,
-                            )
-                        }
-                        SurfaceGroup {
-                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                if (Build.VERSION.SDK_INT >= 26) {
-                                    OptionalSetupRow(
-                                        title = "בועה צפה וציורים על המסך",
-                                        subtitle = "שליטה והשתקה מהירה מעל כל אפליקציה.",
-                                        done = canDrawOverlay,
-                                        actionLabel = "הפעל",
-                                        onAction = { context.openOverlayPermissionSettings() },
-                                    )
-                                    HorizontalDivider(color = colors.outlineVariant)
-                                }
-                                OptionalSetupRow(
-                                    title = "הפעלה מכפתור הצד",
-                                    subtitle = "הגדר את צנחן כעוזר ברירת המחדל שלך.",
-                                    done = defaultAssistant,
-                                    actionLabel = "בחר",
-                                    onAction = { context.openAssistantSettings() },
-                                )
-                                HorizontalDivider(color = colors.outlineVariant)
-                                OptionalSetupRow(
-                                    title = "קיצורי ווצאפ וחיוג לפי שם",
-                                    subtitle = shortcutsSubtitle,
-                                    done = shortcutsReady,
-                                    actionLabel = "אשר",
-                                    onAction = onRequestShortcutPermissions,
-                                )
-                                HorizontalDivider(color = colors.outlineVariant)
-                                OptionalSetupRow(
-                                    title = "סוללה ללא הגבלה",
-                                    subtitle = "חיבור מהיר יותר אחרי שהטלפון היה בכיס.",
-                                    done = ignoringBatteryOptimizations,
-                                    actionLabel = "אפשר",
-                                    onAction = { context.openBatteryOptimizationSettings() },
-                                )
-                            }
-                        }
-
-                        Button(
-                            onClick = onComplete,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
-                            shape = MaterialTheme.shapes.small,
-                        ) {
-                            Text("בוא נתחיל!", style = MaterialTheme.typography.labelLarge)
-                        }
-                        Text(
-                            text = "תמיד אפשר לשנות הרשאות והגדרות דרך גלגל השיניים למעלה.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-
-                // Helpful hint about active route when already connected in Extras
-                if (step == OnboardingStep.EXTRAS && screenControl.activeRoute != null) {
+                    // Step progress header
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Box(
-                            modifier = Modifier.size(8.dp).clip(CircleShape).background(extra.success),
-                        )
-                        Spacer(Modifier.size(8.dp))
+                        FreefallWordmark()
                         Text(
-                            text = "שליטה במסך פעילה: ${screenControl.activeRoute?.label}",
+                            text = "שלב ${step.number} מתוך ${OnboardingStep.entries.size}",
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.onSurfaceVariant,
                         )
+                    }
+
+                    // Segmented progress bar
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OnboardingStep.entries.forEach { item ->
+                            val tint by animateColorAsState(
+                                targetValue = if (item.number <= step.number) colors.primary else colors.outlineVariant,
+                                animationSpec = tween(200),
+                                label = "Step progress",
+                            )
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(tint),
+                            )
+                        }
+                    }
+
+                    when (step) {
+                        OnboardingStep.SIGN_IN -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "ברוכים הבאים לצנחן",
+                                    style = MaterialTheme.typography.headlineMedium,
+                                )
+                                Text(
+                                    text = "צנחן רואה את המסך ויכול לבצע פעולות בטלפון לפי בקשה בקול או בכתב.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                            SignInCard(
+                                signInState = signInState,
+                                onStartSignIn = onStartSignIn,
+                                onCancelSignIn = onCancelSignIn,
+                                dockedAction = true,
+                            )
+                        }
+
+                        OnboardingStep.PERMISSIONS -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "מיקרופון והתראות",
+                                    style = MaterialTheme.typography.headlineMedium,
+                                )
+                                Text(
+                                    text = "אפשר לדבר עם צנחן בזמן שיתוף מסך, או להמשיך בהקלדה בלבד.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                            SurfaceGroup {
+                                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                    OnboardingBullet(
+                                        title = "מיקרופון",
+                                        subtitle = "לדיבור בעברית מעל כל אפליקציה ובנהיגה.",
+                                    )
+                                    Hairline()
+                                    OnboardingBullet(
+                                        title = "התראות סשן",
+                                        subtitle = "לשמירה על חיבור יציב ברקע וכיבוי מהיר מווילון ההתראות.",
+                                    )
+                                    if (askedCorePermissions && !microphoneGranted) {
+                                        TextButton(
+                                            onClick = { context.openAppDetailsSettings() },
+                                            modifier = Modifier.align(Alignment.CenterHorizontally),
+                                        ) {
+                                            Text("לא קפץ חלון אישור? פתח פרטי אפליקציה")
+                                        }
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            skippedMic = true
+                                            onSkipMicrophone()
+                                        },
+                                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                                    ) {
+                                        Text("אמשיך בלי מיקרופון (הקלדה בלבד)")
+                                    }
+                                }
+                            }
+                        }
+
+                        OnboardingStep.SCREEN_CONTROL -> {
+                            val shizukuInstalled =
+                                shizukuSupported &&
+                                    screenControl.shizukuAccess != null &&
+                                    screenControl.shizukuAccess != ShizukuControlHost.NOT_INSTALLED
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "שליטה במסך",
+                                    style = MaterialTheme.typography.headlineMedium,
+                                )
+                                Text(
+                                    text =
+                                        if (Build.VERSION.SDK_INT >= 30) {
+                                            "הפעל את שירות הנגישות המובנה כדי שצנחן יראה את המסך וילחץ/יקליד בשבילך, בלי אפליקציות חיצוניות."
+                                        } else {
+                                            "חבר שרת Portal מקומי כדי שצנחן יראה את המסך וילחץ/יקליד בשבילך."
+                                        },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                            SurfaceGroup {
+                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    if (Build.VERSION.SDK_INT >= 30) {
+                                        Text(
+                                            text = "הפעל את ״שליטה מובנית במסך (צנחן)״. נחזור להקמה כשתשוב לאפליקציה.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                    } else {
+                                        Text(
+                                            text = "באנדרואיד 10 ומטה שליטה במסך פועלת דרך שרת Portal מקומי בהגדרות.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                    }
+
+                                    if (Build.VERSION.SDK_INT >= 33) {
+                                        Hairline()
+                                        Row(
+                                            modifier =
+                                                Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable { showRestrictedGuide = !showRestrictedGuide }
+                                                    .heightIn(min = 48.dp)
+                                                    .padding(vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Text(
+                                                text = "המתג חסום באפור ('הגדרה מוגבלת')?",
+                                                modifier = Modifier.weight(1f),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = colors.primary,
+                                            )
+                                            Icon(
+                                                if (showRestrictedGuide) KeyboardArrowUpIcon else KeyboardArrowDownIcon,
+                                                contentDescription = null,
+                                                tint = colors.primary,
+                                            )
+                                        }
+                                        AnimatedVisibility(visible = showRestrictedGuide) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                                Text(
+                                                    text =
+                                                        "באנדרואיד 13+ אפליקציות שהותקנו מ־APK נחסמות עד אישור חד־פעמי: " +
+                                                            "אחרי שראית את הודעת החסימה בנגישות, לחץ כאן ← 3 נקודות (⋮) למעלה ← " +
+                                                            "'אפשר הגדרות מוגבלות' ← חזור להפעיל נגישות.",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = colors.onSurfaceVariant,
+                                                )
+                                                FilledTonalButton(
+                                                    onClick = { context.openAppDetailsSettings() },
+                                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                                    shape = MaterialTheme.shapes.small,
+                                                ) {
+                                                    Text("פתח פרטי אפליקציה", style = MaterialTheme.typography.labelLarge)
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (shizukuInstalled) {
+                                        Hairline()
+                                        TextButton(
+                                            onClick = {
+                                                if (screenControl.shizukuAccess == ShizukuControlHost.SERVER_STOPPED) {
+                                                    onOpenShizuku()
+                                                } else {
+                                                    onRequestShizuku()
+                                                }
+                                            },
+                                            modifier = Modifier.align(Alignment.CenterHorizontally),
+                                        ) {
+                                            Text("או התחבר דרך Shizuku שכבר מותקן")
+                                        }
+                                    }
+                                    Hairline()
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        if (Build.VERSION.SDK_INT >= 30) {
+                                            TextButton(onClick = onOpenAdvancedSettings) {
+                                                Text("הגדרות מתקדמות")
+                                            }
+                                        }
+                                        TextButton(onClick = { skippedScreenControl = true }) {
+                                            Text("אגדיר אחר כך")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        OnboardingStep.EXTRAS -> {
+                            val shortcutsReady = contactsGranted && callGranted
+                            val shortcutsSubtitle =
+                                when {
+                                    shortcutsReady -> "אנשי קשר וחיוג ישיר מאושרים."
+                                    contactsGranted -> "אנשי קשר מאושרים · חסר אישור לחיוג ישיר."
+                                    callGranted -> "חיוג ישיר מאושר · חסר אישור לאנשי קשר."
+                                    else -> "מאשר אנשי קשר וחיוג ישיר בלחיצה אחת."
+                                }
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "מוכן לדרך",
+                                    style = MaterialTheme.typography.headlineMedium,
+                                )
+                                Text(
+                                    text = "כל האפשרויות כאן לבחירתך. אפשר לשנות אותן גם בהגדרות.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                            SurfaceGroup {
+                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    if (Build.VERSION.SDK_INT >= 26) {
+                                        OptionalSetupRow(
+                                            title = "בועה צפה וציורים על המסך",
+                                            subtitle = "שליטה והשתקה מהירה מעל כל אפליקציה.",
+                                            done = canDrawOverlay,
+                                            actionLabel = "הפעל",
+                                            onAction = { context.openOverlayPermissionSettings() },
+                                        )
+                                        Hairline()
+                                    }
+                                    OptionalSetupRow(
+                                        title = "הפעלה מכפתור הצד",
+                                        subtitle = "הגדר את צנחן כעוזר ברירת המחדל שלך.",
+                                        done = defaultAssistant,
+                                        actionLabel = "בחר",
+                                        onAction = { context.openAssistantSettings() },
+                                    )
+                                    Hairline()
+                                    OptionalSetupRow(
+                                        title = "קיצורי ווצאפ וחיוג לפי שם",
+                                        subtitle = shortcutsSubtitle,
+                                        done = shortcutsReady,
+                                        actionLabel = "אשר",
+                                        onAction = onRequestShortcutPermissions,
+                                    )
+                                    Hairline()
+                                    OptionalSetupRow(
+                                        title = "סוללה ללא הגבלה",
+                                        subtitle = "חיבור מהיר יותר אחרי שהטלפון היה בכיס.",
+                                        done = ignoringBatteryOptimizations,
+                                        actionLabel = "אפשר",
+                                        onAction = { context.openBatteryOptimizationSettings() },
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = "תמיד אפשר לשנות הרשאות והגדרות דרך גלגל השיניים למעלה.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+
+                    // Helpful hint about active route when already connected in Extras
+                    if (step == OnboardingStep.EXTRAS && screenControl.activeRoute != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier.size(8.dp).clip(CircleShape).background(extra.success),
+                            )
+                            Spacer(Modifier.size(8.dp))
+                            Text(
+                                text = "שליטה במסך פעילה: ${screenControl.activeRoute?.label}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                CommandDock {
+                    when (step) {
+                        OnboardingStep.SIGN_IN -> {
+                            SignInAction(signInState, onStartSignIn)
+                        }
+
+                        OnboardingStep.PERMISSIONS -> {
+                            Button(
+                                onClick = {
+                                    askedCorePermissions = true
+                                    onRequestCorePermissions()
+                                },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                            ) { Text("אשר מיקרופון והתראות") }
+                        }
+
+                        OnboardingStep.SCREEN_CONTROL -> {
+                            Button(
+                                onClick = if (Build.VERSION.SDK_INT >= 30) onOpenAccessibilitySettings else onOpenAdvancedSettings,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                            ) { Text(if (Build.VERSION.SDK_INT >= 30) "הפעל נגישות מובנית" else "הגדר Portal") }
+                        }
+
+                        OnboardingStep.EXTRAS -> {
+                            Button(
+                                onClick = onComplete,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                            ) { Text("בוא נתחיל") }
+                        }
                     }
                 }
             }
@@ -482,7 +482,7 @@ private fun OnboardingBullet(
     title: String,
     subtitle: String,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(title, style = MaterialTheme.typography.titleMedium)
         Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -502,27 +502,27 @@ private fun OptionalSetupRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (done) {
             Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = extra.success.copy(alpha = 0.16f),
+                shape = CircleShape,
+                color = extra.success.copy(alpha = 0.10f),
             ) {
                 Text(
                     text = "פעיל",
                     style = MaterialTheme.typography.labelMedium,
                     color = extra.success,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                 )
             }
         } else {
             FilledTonalButton(
                 onClick = onAction,
                 shape = MaterialTheme.shapes.small,
-                modifier = Modifier.heightIn(min = 42.dp),
+                modifier = Modifier.heightIn(min = 48.dp),
             ) {
                 Text(actionLabel, style = MaterialTheme.typography.labelLarge)
             }

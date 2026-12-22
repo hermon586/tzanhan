@@ -1,7 +1,9 @@
 package io.github.colonelpanic8.freefall.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
@@ -11,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.TextStyle
@@ -22,78 +25,85 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import io.github.colonelpanic8.freefall.data.ThemeMode
 
+// Surface roles: canvas, inset controls, cards, raised controls.
 val FreefallLight =
     lightColorScheme(
-        primary = Color(0xFF126756),
+        primary = Color(0xFF106552),
         onPrimary = Color(0xFFFFFFFF),
-        primaryContainer = Color(0xFFD1EFE3),
-        onPrimaryContainer = Color(0xFF124C40),
-        secondary = Color(0xFF536659),
+        primaryContainer = Color(0xFFD6F3E8),
+        onPrimaryContainer = Color(0xFF084737),
+        secondary = Color(0xFF495D55),
         onSecondary = Color(0xFFFFFFFF),
-        secondaryContainer = Color(0xFFE4EBDF),
-        onSecondaryContainer = Color(0xFF243D31),
-        tertiary = Color(0xFFA64D24),
+        secondaryContainer = Color(0xFFE8ECE8),
+        onSecondaryContainer = Color(0xFF24332E),
+        tertiary = Color(0xFF99471F),
         onTertiary = Color(0xFFFFFFFF),
-        tertiaryContainer = Color(0xFFFFE6D5),
-        onTertiaryContainer = Color(0xFF803919),
-        error = Color(0xFFB33241),
+        tertiaryContainer = Color(0xFFFFE6D6),
+        onTertiaryContainer = Color(0xFF753318),
+        error = Color(0xFFA5343B),
         onError = Color(0xFFFFFFFF),
-        errorContainer = Color(0xFFFFE2E2),
-        onErrorContainer = Color(0xFF851E2C),
-        background = Color(0xFFF6F6EF),
-        onBackground = Color(0xFF172821),
-        surface = Color(0xFFF6F6EF),
-        onSurface = Color(0xFF172821),
-        surfaceVariant = Color(0xFFE5EBE3),
-        onSurfaceVariant = Color(0xFF50615A),
-        surfaceContainerLowest = Color(0xFFFFFFFF),
-        surfaceContainerLow = Color(0xFFFFFFFB),
-        surfaceContainer = Color(0xFFEDF0E8),
-        surfaceContainerHigh = Color(0xFFE5EBE3),
-        surfaceContainerHighest = Color(0xFFDCE4DB),
-        outline = Color(0xFF74867C),
-        outlineVariant = Color(0xFFD4DED5),
-        inverseSurface = Color(0xFF1B2C26),
-        inverseOnSurface = Color(0xFFECF5EF),
+        errorContainer = Color(0xFFFBE7E5),
+        onErrorContainer = Color(0xFF742329),
+        background = Color(0xFFF6F5F0),
+        onBackground = Color(0xFF17201D),
+        surface = Color(0xFFF6F5F0),
+        onSurface = Color(0xFF17201D),
+        surfaceVariant = Color(0xFFE7EAE5),
+        onSurfaceVariant = Color(0xFF515D59),
+        surfaceContainerLowest = Color(0xFFF6F5F0),
+        surfaceContainerLow = Color(0xFFEDEDE7),
+        surfaceContainer = Color(0xFFFFFFFF),
+        surfaceContainerHigh = Color(0xFFFAFBF8),
+        surfaceContainerHighest = Color(0xFFE0E5DF),
+        outline = Color(0xFF78827C),
+        outlineVariant = Color(0xFFD2D8D3),
+        inverseSurface = Color(0xFF1A2420),
+        inverseOnSurface = Color(0xFFF2F6F3),
         inversePrimary = Color(0xFF8EDBC2),
-        scrim = Color(0xFF101D18),
+        scrim = Color(0xFF0C110F),
+        surfaceTint = Color(0xFF106552),
+        surfaceBright = Color(0xFFFFFFFF),
+        surfaceDim = Color(0xFFEDEDE7),
     )
 
 val FreefallDark =
     darkColorScheme(
         primary = Color(0xFF8EDBC2),
-        onPrimary = Color(0xFF072F25),
-        primaryContainer = Color(0xFF204D41),
+        onPrimary = Color(0xFF082F25),
+        primaryContainer = Color(0xFF1B4539),
         onPrimaryContainer = Color(0xFFBDF4DF),
-        secondary = Color(0xFFB9CDBD),
-        onSecondary = Color(0xFF1B3326),
-        secondaryContainer = Color(0xFF2A4036),
-        onSecondaryContainer = Color(0xFFE0EFE4),
+        secondary = Color(0xFFBACAC3),
+        onSecondary = Color(0xFF192B25),
+        secondaryContainer = Color(0xFF25312D),
+        onSecondaryContainer = Color(0xFFE5EEE9),
         tertiary = Color(0xFFFFB38A),
-        onTertiary = Color(0xFF47200F),
-        tertiaryContainer = Color(0xFF513122),
-        onTertiaryContainer = Color(0xFFFFDCC9),
-        error = Color(0xFFFFADB4),
-        onError = Color(0xFF570F20),
-        errorContainer = Color(0xFF562630),
-        onErrorContainer = Color(0xFFFFDADD),
-        background = Color(0xFF101916),
-        onBackground = Color(0xFFEAF3ED),
-        surface = Color(0xFF101916),
-        onSurface = Color(0xFFEAF3ED),
-        surfaceVariant = Color(0xFF283832),
-        onSurfaceVariant = Color(0xFFAFC2B8),
-        surfaceContainerLowest = Color(0xFF0B1310),
-        surfaceContainerLow = Color(0xFF192621),
-        surfaceContainer = Color(0xFF202F29),
-        surfaceContainerHigh = Color(0xFF283832),
-        surfaceContainerHighest = Color(0xFF32453C),
-        outline = Color(0xFF84988D),
-        outlineVariant = Color(0xFF34473E),
-        inverseSurface = Color(0xFFEDF4EE),
-        inverseOnSurface = Color(0xFF182720),
-        inversePrimary = Color(0xFF126756),
+        onTertiary = Color(0xFF44210F),
+        tertiaryContainer = Color(0xFF452E22),
+        onTertiaryContainer = Color(0xFFFFDBCA),
+        error = Color(0xFFFFABA7),
+        onError = Color(0xFF50191B),
+        errorContainer = Color(0xFF402526),
+        onErrorContainer = Color(0xFFFFDAD7),
+        background = Color(0xFF0C110F),
+        onBackground = Color(0xFFF0F5F2),
+        surface = Color(0xFF0C110F),
+        onSurface = Color(0xFFF0F5F2),
+        surfaceVariant = Color(0xFF28342F),
+        onSurfaceVariant = Color(0xFFAEBDB6),
+        surfaceContainerLowest = Color(0xFF0C110F),
+        surfaceContainerLow = Color(0xFF131A17),
+        surfaceContainer = Color(0xFF1A2420),
+        surfaceContainerHigh = Color(0xFF222E29),
+        surfaceContainerHighest = Color(0xFF303D37),
+        outline = Color(0xFF84958C),
+        outlineVariant = Color(0xFF38463F),
+        inverseSurface = Color(0xFFEDF4F0),
+        inverseOnSurface = Color(0xFF17201D),
+        inversePrimary = Color(0xFF106552),
         scrim = Color(0xFF000000),
+        surfaceTint = Color(0xFF8EDBC2),
+        surfaceBright = Color(0xFF303D37),
+        surfaceDim = Color(0xFF0C110F),
     )
 
 @Immutable
@@ -102,81 +112,73 @@ data class FreefallExtraColors(
     val amber: Color,
     val success: Color,
     val isDark: Boolean,
-)
+    val hairline: Color,
+) {
+    val border = BorderStroke(0.5.dp, hairline)
+}
 
-val LocalFreefallColors =
-    staticCompositionLocalOf {
-        FreefallExtraColors(
-            danger = Color(0xFFB33241),
-            amber = Color(0xFF955318),
-            success = Color(0xFF237451),
-            isDark = false,
-        )
-    }
+private val LightExtras =
+    FreefallExtraColors(
+        danger = FreefallLight.error,
+        amber = FreefallLight.tertiary,
+        success = FreefallLight.primary,
+        isDark = false,
+        hairline = FreefallLight.onSurface.copy(alpha = 0.16f),
+    )
+
+private val DarkExtras =
+    FreefallExtraColors(
+        danger = FreefallDark.error,
+        amber = FreefallDark.tertiary,
+        success = FreefallDark.primary,
+        isDark = true,
+        hairline = FreefallDark.onSurface.copy(alpha = 0.14f),
+    )
+
+val LocalFreefallColors = staticCompositionLocalOf { LightExtras }
+
+@Composable
+internal fun Hairline(modifier: Modifier = Modifier) {
+    HorizontalDivider(modifier, thickness = 0.5.dp, color = LocalFreefallColors.current.hairline)
+}
+
+private fun typeStyle(
+    size: Int,
+    leading: Int,
+    weight: FontWeight,
+    tracking: Float = 0f,
+) = TextStyle(
+    fontFamily = FontFamily.SansSerif,
+    fontWeight = weight,
+    fontSize = size.sp,
+    lineHeight = leading.sp,
+    letterSpacing = tracking.em,
+    fontFeatureSettings = "tnum",
+)
 
 val FreefallTypography =
     Typography(
-        headlineSmall =
-            TextStyle(
-                fontFamily = FontFamily.Default,
-                fontWeight = FontWeight.Bold,
-                fontSize = 28.sp,
-                lineHeight = 36.sp,
-            ),
-        titleLarge =
-            TextStyle(
-                fontFamily = FontFamily.Default,
-                fontWeight = FontWeight.Bold,
-                fontSize = 20.sp,
-                lineHeight = 27.sp,
-            ),
-        titleMedium =
-            TextStyle(
-                fontFamily = FontFamily.Default,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 16.sp,
-                lineHeight = 23.sp,
-            ),
-        bodyLarge =
-            TextStyle(
-                fontFamily = FontFamily.Default,
-                fontWeight = FontWeight.Normal,
-                fontSize = 16.sp,
-                lineHeight = 25.sp,
-            ),
-        bodyMedium =
-            TextStyle(
-                fontFamily = FontFamily.Default,
-                fontWeight = FontWeight.Normal,
-                fontSize = 15.sp,
-                lineHeight = 23.sp,
-            ),
-        labelLarge =
-            TextStyle(
-                fontFamily = FontFamily.Default,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-            ),
-        labelMedium =
-            TextStyle(
-                fontFamily = FontFamily.Default,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 13.sp,
-                lineHeight = 19.sp,
-            ),
-        labelSmall =
-            TextStyle(
-                fontFamily = FontFamily.Default,
-                fontWeight = FontWeight.Bold,
-                fontSize = 12.sp,
-                lineHeight = 18.sp,
-            ),
+        displayLarge = typeStyle(52, 62, FontWeight.Bold, -0.035f),
+        displayMedium = typeStyle(44, 54, FontWeight.Bold, -0.03f),
+        displaySmall = typeStyle(36, 46, FontWeight.Bold, -0.025f),
+        headlineLarge = typeStyle(34, 44, FontWeight.Bold, -0.025f),
+        headlineMedium = typeStyle(30, 40, FontWeight.Bold, -0.02f),
+        headlineSmall = typeStyle(26, 36, FontWeight.Bold, -0.015f),
+        titleLarge = typeStyle(21, 30, FontWeight.Bold, -0.012f),
+        titleMedium = typeStyle(16, 24, FontWeight.SemiBold),
+        titleSmall = typeStyle(15, 22, FontWeight.SemiBold),
+        bodyLarge = typeStyle(16, 26, FontWeight.Normal),
+        bodyMedium = typeStyle(15, 24, FontWeight.Normal),
+        bodySmall = typeStyle(13, 20, FontWeight.Normal),
+        labelLarge = typeStyle(15, 22, FontWeight.SemiBold),
+        labelMedium = typeStyle(13, 20, FontWeight.Medium),
+        labelSmall = typeStyle(12, 18, FontWeight.SemiBold, 0.01f),
     )
 
 val DeviceCodeTextStyle =
     TextStyle(
         fontFamily = FontFamily.Monospace,
+        fontFeatureSettings = "tnum",
         fontWeight = FontWeight.SemiBold,
         fontSize = 26.sp,
         lineHeight = 34.sp,
@@ -186,6 +188,7 @@ val DeviceCodeTextStyle =
 val ActionLogTextStyle =
     TextStyle(
         fontFamily = FontFamily.Monospace,
+        fontFeatureSettings = "tnum",
         fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
         lineHeight = 18.sp,
@@ -193,11 +196,11 @@ val ActionLogTextStyle =
 
 val FreefallShapes =
     Shapes(
-        extraSmall = RoundedCornerShape(10.dp),
+        extraSmall = RoundedCornerShape(8.dp),
         small = RoundedCornerShape(14.dp),
-        medium = RoundedCornerShape(20.dp),
+        medium = RoundedCornerShape(18.dp),
         large = RoundedCornerShape(24.dp),
-        extraLarge = RoundedCornerShape(32.dp),
+        extraLarge = RoundedCornerShape(24.dp),
     )
 
 @Composable
@@ -211,25 +214,9 @@ fun FreefallTheme(
             ThemeMode.LIGHT -> false
             ThemeMode.DARK -> true
         }
-    val extra =
-        if (dark) {
-            FreefallExtraColors(
-                danger = Color(0xFFB73749),
-                amber = Color(0xFFFFC08C),
-                success = Color(0xFF88DBAF),
-                isDark = true,
-            )
-        } else {
-            FreefallExtraColors(
-                danger = Color(0xFFB33241),
-                amber = Color(0xFF955318),
-                success = Color(0xFF237451),
-                isDark = false,
-            )
-        }
     CompositionLocalProvider(
         LocalLayoutDirection provides LayoutDirection.Rtl,
-        LocalFreefallColors provides extra,
+        LocalFreefallColors provides if (dark) DarkExtras else LightExtras,
     ) {
         MaterialTheme(
             colorScheme = if (dark) FreefallDark else FreefallLight,

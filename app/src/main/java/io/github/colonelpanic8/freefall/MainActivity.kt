@@ -230,6 +230,7 @@ class MainActivity : ComponentActivity() {
                     onDictate = ::launchDictation,
                     onResume = ::returnToSharedApp,
                     onInterrupt = controller::interruptCurrentOutput,
+                    onToggleMute = if (session.active && controller.wantsMicrophone()) controller::toggleMute else null,
                     onEndSession = controller::endSession,
                     onDismissError = controller::clearErrorBanner,
                 )

@@ -35,6 +35,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.RequiresApi
+import androidx.core.graphics.withTranslation
 import io.github.colonelpanic8.freefall.R
 import io.github.colonelpanic8.freefall.data.FreefallSettings
 import io.github.colonelpanic8.freefall.data.OverlayRestMode
@@ -483,7 +484,7 @@ internal class FreefallHudOverlay(
                 contentDescription = if (micActive) "השתק מיקרופון" else "בטל השתקת מיקרופון"
             }
         attachDrag(wave, onLongPress = null) { actions.onToggleMute() }
-        row.addView(wave, LinearLayout.LayoutParams(dp(40), dp(44)))
+        row.addView(wave, LinearLayout.LayoutParams(dp(60), dp(44)))
 
         val status =
             TextView(windowContext).apply {
@@ -1448,26 +1449,40 @@ internal class FreefallHudOverlay(
             val cx = width / 2f
             val cy = height / 2f
             val source = levelSource
-            if (source == null) {
-                allSilent = false
-                pen.style = Paint.Style.FILL
-                pen.color = OverlayPalette.AMBER
-                val r = minOf(width, height) * 0.13f
-                canvas.drawCircle(cx, cy, r, pen)
-                return
+            val unit = height / 44f
+            val micX = if (source == null) cx else cx + 12f * unit
+            pen.style = Paint.Style.FILL
+            pen.color = OverlayPalette.RAISED
+            canvas.drawRoundRect(2f * unit, 6f * unit, width - 2f * unit, height - 6f * unit, 12f * unit, 12f * unit, pen)
+            pen.color = if (source == null) OverlayPalette.BRAND_DOT else OverlayPalette.ACCENT
+            canvas.withTranslation(micX, cy) {
+                canvas.scale(unit, unit)
+                canvas.drawRoundRect(-3f, -9f, 3f, 2f, 3f, 3f, pen)
+                pen.style = Paint.Style.STROKE
+                pen.strokeWidth = 1.7f
+                canvas.drawArc(-6f, -7f, 6f, 5f, 0f, 180f, false, pen)
+                canvas.drawLine(0f, 5f, 0f, 9f, pen)
+                if (source == null) {
+                    pen.color = OverlayPalette.RAISED
+                    pen.strokeWidth = 4f
+                    canvas.drawLine(-8f, -8f, 8f, 8f, pen)
+                    pen.color = OverlayPalette.BRAND_DOT
+                    pen.strokeWidth = 2f
+                    canvas.drawLine(-8f, -8f, 8f, 8f, pen)
+                }
             }
+            if (source == null) return
             samples.copyInto(samples, 0, 1, samples.size)
             samples[samples.lastIndex] = source()
-            val barAreaW = width * 0.54f
-            val startX = (width - barAreaW) / 2f
-            pen.style = Paint.Style.STROKE
-            pen.strokeWidth = width * 0.075f
-            pen.color = if (currentTone == HudTone.ACTING) OverlayPalette.ORANGE else OverlayPalette.ACCENT
+            val barAreaW = 20f * unit
+            val startX = cx - barAreaW
+            pen.strokeWidth = 2.4f * unit
+            pen.color = if (currentTone == HudTone.ACTING) OverlayPalette.BRAND_DOT else OverlayPalette.ACCENT
             var silent = true
             for (i in samples.indices) {
                 if (samples[i] >= SILENCE_THRESHOLD) silent = false
                 val x = startX + barAreaW * (i + 0.5f) / samples.size
-                val half = height * (0.05f + samples[i] * 0.22f)
+                val half = height * (0.035f + samples[i] * 0.18f)
                 canvas.drawLine(x, cy - half, x, cy + half, pen)
             }
             allSilent = silent

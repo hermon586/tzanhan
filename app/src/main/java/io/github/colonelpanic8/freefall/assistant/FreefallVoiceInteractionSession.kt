@@ -4,9 +4,12 @@ import android.annotation.SuppressLint
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.service.voice.VoiceInteractionSession
@@ -21,6 +24,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import io.github.colonelpanic8.freefall.AssistantLaunchResult
@@ -30,7 +34,7 @@ import io.github.colonelpanic8.freefall.SessionUiState
 import io.github.colonelpanic8.freefall.data.TtsMode
 import io.github.colonelpanic8.freefall.skydive.FreefallTts
 import io.github.colonelpanic8.freefall.skydive.SessionPhase
-import io.github.colonelpanic8.freefall.skydive.overlay.OverlayPalette
+import io.github.colonelpanic8.freefall.ui.FreefallDark
 import io.github.colonelpanic8.freefall.ui.hebrewStatusText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -79,6 +83,9 @@ internal class AssistantCard(
     private var collectJob: Job? = null
     private var noticeTts: FreefallTts? = null
 
+    // Keep the same contrast as the floating controls over arbitrary apps and the lock screen.
+    private val cardColors = FreefallDark
+    private var statusDot: GradientDrawable? = null
     private var titleView: TextView? = null
     private var bodyView: TextView? = null
     private var interruptButton: TextView? = null
@@ -129,8 +136,9 @@ internal class AssistantCard(
 
         val cardBackground =
             GradientDrawable().apply {
-                setColor(OverlayPalette.SURFACE)
-                cornerRadius = px(20f).toFloat()
+                setColor(cardColors.surfaceContainer.toArgb())
+                setStroke(px(0.5f).coerceAtLeast(1), cardColors.onSurface.copy(alpha = 0.16f).toArgb())
+                cornerRadius = px(24f).toFloat()
             }
 
         val card =
@@ -138,8 +146,7 @@ internal class AssistantCard(
                 orientation = LinearLayout.VERTICAL
                 layoutDirection = View.LAYOUT_DIRECTION_RTL
                 background = cardBackground
-                elevation = px(8f).toFloat()
-                setPadding(px(14f), px(12f), px(14f), px(12f))
+                setPadding(px(12f), px(16f), px(12f), px(12f))
                 isClickable = true
                 layoutParams =
                     FrameLayout
@@ -148,7 +155,7 @@ internal class AssistantCard(
                             ViewGroup.LayoutParams.WRAP_CONTENT,
                             Gravity.BOTTOM,
                         ).apply {
-                            setMargins(px(14f), px(10f), px(14f), px(18f))
+                            setMargins(px(12f), px(8f), px(12f), px(16f))
                         }
             }
 
@@ -157,8 +164,17 @@ internal class AssistantCard(
                 text = "צנחן"
                 textDirection = View.TEXT_DIRECTION_FIRST_STRONG
                 textAlignment = View.TEXT_ALIGNMENT_TEXT_START
-                setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                setTextColor(cardColors.onSurface.toArgb())
+                setPadding(px(4f), 0, px(4f), 0)
+                compoundDrawablePadding = px(8f)
+                statusDot =
+                    GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setSize(px(8f), px(8f))
+                        setColor(cardColors.outline.toArgb())
+                    }
+                setCompoundDrawablesRelativeWithIntrinsicBounds(statusDot, null, null, null)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
                 setTypeface(typeface, Typeface.BOLD)
             }
         val body =
@@ -166,20 +182,22 @@ internal class AssistantCard(
                 text = "מפעיל את צנחן…"
                 textDirection = View.TEXT_DIRECTION_FIRST_STRONG
                 textAlignment = View.TEXT_ALIGNMENT_TEXT_START
-                setTextColor(OverlayPalette.MUTED)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setTextColor(cardColors.onSurfaceVariant.toArgb())
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                setLineSpacing(px(4f).toFloat(), 1f)
                 maxLines = 3
                 ellipsize = TextUtils.TruncateAt.END
-                setPadding(0, px(4f), 0, px(10f))
+                setPadding(px(4f), px(4f), px(4f), px(16f))
             }
 
         fun buttonRow() =
             LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.END
+                gravity = Gravity.CENTER_VERTICAL
+                isBaselineAligned = false
             }
 
-        fun pillButton(
+        fun actionButton(
             label: String,
             fill: Int,
             textColor: Int,
@@ -191,15 +209,18 @@ internal class AssistantCard(
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 setTypeface(typeface, Typeface.BOLD)
                 maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
+                if (Build.VERSION.SDK_INT >= 26) {
+                    setAutoSizeTextTypeUniformWithConfiguration(11, 14, 1, TypedValue.COMPLEX_UNIT_SP)
+                }
                 gravity = Gravity.CENTER
-                minHeight = px(44f)
-                setPadding(px(6f), px(6f), px(6f), px(6f))
-                background =
+                minHeight = px(48f)
+                setPadding(px(4f), px(8f), px(4f), px(8f))
+                val base =
                     GradientDrawable().apply {
                         setColor(fill)
-                        cornerRadius = px(12f).toFloat()
+                        cornerRadius = px(14f).toFloat()
                     }
+                background = RippleDrawable(ColorStateList.valueOf(cardColors.onSurface.copy(alpha = 0.12f).toArgb()), base, null)
                 layoutParams =
                     LinearLayout
                         .LayoutParams(
@@ -207,28 +228,28 @@ internal class AssistantCard(
                             ViewGroup.LayoutParams.WRAP_CONTENT,
                             1f,
                         ).apply {
-                            setMargins(px(3f), 0, px(3f), 0)
+                            setMargins(px(4f), 0, px(4f), 0)
                         }
                 setOnClickListener { onClick() }
             }
 
         val interrupt =
-            pillButton("עצור", OverlayPalette.BRAND_DARK, Color.WHITE) {
+            actionButton("עצור", cardColors.primary.toArgb(), cardColors.onPrimary.toArgb()) {
                 controller.interruptCurrentOutput()
             }.apply {
                 visibility = View.GONE
             }
         val mute =
-            pillButton("השתק", OverlayPalette.RAISED, Color.WHITE) {
+            actionButton("השתק", cardColors.secondaryContainer.toArgb(), cardColors.onSecondaryContainer.toArgb()) {
                 controller.toggleMute()
             }
         val end =
-            pillButton("סיום", OverlayPalette.STOP, Color.WHITE) {
+            actionButton("סיום", cardColors.errorContainer.toArgb(), cardColors.onErrorContainer.toArgb()) {
                 controller.endSession()
                 hide()
             }
         val close =
-            pillButton("הסתר", OverlayPalette.RAISED, OverlayPalette.REPLY) {
+            actionButton("הסתר", cardColors.surfaceContainerLow.toArgb(), cardColors.onSurfaceVariant.toArgb()) {
                 hide()
             }
 
@@ -344,6 +365,13 @@ internal class AssistantCard(
                 state.virtualDisplay -> " · מסך ברקע"
                 else -> ""
             }
+        statusDot?.setColor(
+            when {
+                !state.active || state.phase == SessionPhase.CONNECTING -> cardColors.outline
+                state.micIssue != null || state.micMuted -> cardColors.tertiary
+                else -> cardColors.primary
+            }.toArgb(),
+        )
         titleView?.text =
             when {
                 !state.active -> "צנחן נעצר"
@@ -384,11 +412,13 @@ internal class AssistantCard(
             }
         interruptButton?.visibility = if (state.canInterrupt) View.VISIBLE else View.GONE
         muteButton?.visibility = if (state.active) View.VISIBLE else View.GONE
-        muteButton?.text = if (state.micMuted) "הפעל קול" else "השתק"
+        muteButton?.text = if (state.micMuted) "הפעל" else "השתק"
+        muteButton?.contentDescription = if (state.micMuted) "בטל השתקת מיקרופון" else "השתק מיקרופון"
         endButton?.visibility = if (state.active) View.VISIBLE else View.GONE
     }
 
     private fun renderSetupNotice(reason: String) {
+        statusDot?.setColor(cardColors.tertiary.toArgb())
         titleView?.text = "צנחן"
         bodyView?.text = reason
         interruptButton?.visibility = View.GONE

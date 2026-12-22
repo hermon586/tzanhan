@@ -23,6 +23,8 @@ import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 import io.github.colonelpanic8.freefall.skydive.overlay.FreefallMarkView
 
 /** Tzanhan parachute mark + warm jumper dot, sharing its geometry with [FreefallMarkView]. */
@@ -55,10 +57,15 @@ fun FreefallWordmark(modifier: Modifier = Modifier) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        FreefallMark(size = 26.dp)
+        FreefallMark(size = 32.dp)
         Text(
             text = "צנחן",
-            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+            style =
+                MaterialTheme.typography.titleLarge.copy(
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 23.sp,
+                    letterSpacing = (-0.025).em,
+                ),
             color = MaterialTheme.colorScheme.onSurface,
         )
     }
@@ -98,8 +105,8 @@ fun LeadGlyph(
         }
 
         LeadGlyphKind.FILLED -> {
-            Canvas(modifier.size(10.dp)) {
-                drawCircle(color = color, radius = size.minDimension / 2.2f)
+            Canvas(modifier.size(7.dp)) {
+                drawCircle(color = color, radius = size.minDimension / 2f)
             }
         }
 
@@ -133,7 +140,7 @@ internal val SendIcon: ImageVector =
     ImageVector
         .Builder("Send", 24.dp, 24.dp, 24f, 24f)
         .addPath(
-            addPathNodes("M2.01,21L23,12 2.01,3 2,10l15,2 -15,2z"),
+            addPathNodes("M12,3L3,12L4.5,13.5L11,7V21H13V7L19.5,13.5L21,12Z"),
             fill = SolidColor(Color.Black),
         ).build()
 
@@ -199,4 +206,15 @@ internal val CloseIcon: ImageVector =
         .addPath(
             addPathNodes("M19,6.41L17.59,5 12,10.59 6.41,5 5,6.41 10.59,12 5,17.59 6.41,19 12,13.41 17.59,19 19,17.59 13.41,12z"),
             fill = SolidColor(Color.Black),
+        ).build()
+
+internal val InsertPromptIcon: ImageVector =
+    ImageVector
+        .Builder("InsertPrompt", 24.dp, 24.dp, 24f, 24f)
+        .addPath(
+            addPathNodes("M19,5L5,19M5,7V19H17"),
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 1.8f,
+            strokeLineCap = androidx.compose.ui.graphics.StrokeCap.Round,
+            strokeLineJoin = androidx.compose.ui.graphics.StrokeJoin.Round,
         ).build()

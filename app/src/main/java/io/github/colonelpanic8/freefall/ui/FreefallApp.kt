@@ -6,8 +6,10 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.widget.Toast
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -36,6 +38,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -45,8 +48,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -65,9 +68,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -164,6 +165,7 @@ internal fun FreefallApp(
     onDictate: () -> Unit,
     onResume: () -> Unit,
     onInterrupt: () -> Unit,
+    onToggleMute: (() -> Unit)?,
     onEndSession: () -> Unit,
     onDismissError: () -> Unit,
 ) {
@@ -231,7 +233,7 @@ internal fun FreefallApp(
                                 .weight(1f)
                                 .fillMaxWidth()
                                 .verticalScroll(rememberScrollState())
-                                .padding(horizontal = 18.dp, vertical = 12.dp),
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         if (!session.active && availableUpdate != null) {
@@ -330,153 +332,119 @@ internal fun FreefallApp(
                         }
                     }
 
-                    // Soft elevated bottom dock
-                    Surface(
-                        color = colors.surfaceContainerLow,
-                        shadowElevation = 6.dp,
-                        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
+                    if (session.active || ready) {
+                        CommandDock {
                             if (session.active) {
-                                val extra = LocalFreefallColors.current
-                                val canInterrupt = session.canInterrupt
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Button(
+                                    FilledTonalButton(
                                         onClick = onEndSession,
-                                        modifier = Modifier.weight(1f).heightIn(min = 54.dp),
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                        contentPadding = PaddingValues(4.dp),
                                         shape = MaterialTheme.shapes.small,
-                                        colors = ButtonDefaults.buttonColors(containerColor = extra.danger, contentColor = Color.White),
+                                        colors =
+                                            ButtonDefaults.filledTonalButtonColors(
+                                                containerColor = colors.errorContainer,
+                                                contentColor = colors.onErrorContainer,
+                                            ),
                                     ) {
-                                        LeadGlyph(LeadGlyphKind.SQUARE, Color.White)
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            text = if (canInterrupt && !session.virtualDisplay) "סיום" else "סיים סשן",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                                        LeadGlyph(LeadGlyphKind.SQUARE, colors.error)
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("סיום")
                                     }
-                                    if (canInterrupt) {
+                                    if (session.canInterrupt) {
                                         FilledTonalButton(
                                             onClick = onInterrupt,
-                                            modifier = Modifier.weight(1f).heightIn(min = 54.dp),
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                            contentPadding = PaddingValues(4.dp),
+                                            shape = MaterialTheme.shapes.small,
+                                        ) { Text("עצור") }
+                                    }
+                                    if (onToggleMute != null && session.phase != SessionPhase.CONNECTING) {
+                                        FilledTonalButton(
+                                            onClick = onToggleMute,
+                                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                            contentPadding = PaddingValues(4.dp),
                                             shape = MaterialTheme.shapes.small,
                                         ) {
                                             Text(
-                                                text = "עצור פעולה",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
+                                                if (session.micMuted) "בטל השתקה" else "השתק",
+                                                style = MaterialTheme.typography.labelMedium,
                                             )
                                         }
                                     }
                                     if (!session.virtualDisplay) {
                                         Button(
                                             onClick = onResume,
-                                            modifier = Modifier.weight(1f).heightIn(min = 54.dp),
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                                            shape = MaterialTheme.shapes.small,
-                                        ) {
-                                            Icon(PlayArrowIcon, contentDescription = null, modifier = Modifier.size(18.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("המשך", style = MaterialTheme.typography.labelLarge)
-                                        }
+                                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                            contentPadding = PaddingValues(4.dp),
+                                        ) { Text("המשך") }
                                     }
                                 }
                                 if (virtualDisplaySupported && screenControl.shizukuReady && session.phase != SessionPhase.CONNECTING) {
-                                    FilledTonalButton(
+                                    TextButton(
                                         onClick = { onSwitchDisplayMode(!session.virtualDisplay) },
-                                        modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
-                                        shape = MaterialTheme.shapes.small,
+                                        modifier = Modifier.fillMaxWidth(),
                                     ) {
-                                        Text(
-                                            text = if (session.virtualDisplay) "החזר למסך שלי" else "העבר למסך ברקע + קול",
-                                            style = MaterialTheme.typography.labelLarge,
-                                        )
+                                        Text(if (session.virtualDisplay) "החזר למסך שלי" else "העבר למסך ברקע עם קול")
                                     }
                                 }
-                            } else if (ready) {
-                                if (draft.isBlank()) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        if (settings.liveMic) {
-                                            Button(
-                                                onClick = { onSubmit(null) },
-                                                modifier = Modifier.weight(1f).heightIn(min = 54.dp),
-                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                                                shape = MaterialTheme.shapes.small,
-                                            ) {
-                                                LeadGlyph(LeadGlyphKind.FILLED, colors.onPrimary)
-                                                Spacer(Modifier.width(8.dp))
-                                                Text(
-                                                    text = if (virtualDisplaySupported) "שתף מסך" else "התחל להקשיב",
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
+                            } else if (draft.isBlank()) {
+                                val shizukuInstalled = screenControl.isShizukuInstalled(shizukuSupported)
+                                val virtualDisplayReady = virtualDisplaySupported && screenControl.shizukuReady
+                                val canStartVoice = virtualDisplayReady || screenControl.activeRoute?.id == "accessibility"
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (settings.liveMic) {
+                                        Button(
+                                            onClick = { onSubmit(null) },
+                                            modifier = Modifier.weight(1.12f).heightIn(min = 52.dp),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 12.dp),
+                                        ) {
+                                            Icon(PlayArrowIcon, contentDescription = null, modifier = Modifier.size(20.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(if (virtualDisplaySupported) "שתף מסך" else "התחל להקשיב")
                                         }
-                                        val shizukuInstalled = screenControl.isShizukuInstalled(shizukuSupported)
-                                        val virtualDisplayReady = virtualDisplaySupported && screenControl.shizukuReady
-                                        val canStartVoice =
-                                            virtualDisplayReady ||
-                                                screenControl.activeRoute?.id == "accessibility"
-                                        if (canStartVoice || (virtualDisplaySupported && shizukuInstalled)) {
-                                            FilledTonalButton(
-                                                onClick = if (canStartVoice) onStartVoiceAssistant else onRequestShizuku,
-                                                modifier = Modifier.weight(1f).heightIn(min = 54.dp),
-                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                                                shape = MaterialTheme.shapes.small,
-                                            ) {
-                                                Icon(
-                                                    DictateIcon,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                                Spacer(Modifier.width(6.dp))
-                                                Text(
-                                                    text =
-                                                        when {
-                                                            virtualDisplayReady -> "מסך ברקע + קול"
-                                                            canStartVoice -> "עוזר קולי"
-                                                            else -> "הגדר Shizuku"
-                                                        },
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
+                                    }
+                                    if (canStartVoice || (virtualDisplaySupported && shizukuInstalled)) {
+                                        FilledTonalButton(
+                                            onClick = if (canStartVoice) onStartVoiceAssistant else onRequestShizuku,
+                                            modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 12.dp),
+                                            shape = MaterialTheme.shapes.small,
+                                        ) {
+                                            Icon(DictateIcon, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(
+                                                when {
+                                                    virtualDisplayReady -> "מסך ברקע"
+                                                    canStartVoice -> "עוזר קולי"
+                                                    else -> "הגדר Shizuku"
+                                                },
+                                            )
                                         }
                                     }
                                 }
                             }
 
-                            if (session.active || ready) {
-                                ComposerBar(
-                                    draft = draft,
-                                    onDraftChange = { draft = it },
-                                    placeholder = if (session.active) "כתוב בקשת המשך…" else "כתוב בקשה…",
-                                    onSend = {
-                                        val text = draft.trim()
-                                        if (text.isNotEmpty()) {
-                                            draft = ""
-                                            onSubmit(text)
-                                        }
-                                    },
-                                    onDictate = onDictate,
-                                )
-                            }
+                            ComposerBar(
+                                draft = draft,
+                                onDraftChange = { draft = it },
+                                placeholder = if (session.active) "כתוב בקשת המשך…" else "כתוב בקשה…",
+                                onSend = {
+                                    val text = draft.trim()
+                                    if (text.isNotEmpty()) {
+                                        draft = ""
+                                        onSubmit(text)
+                                    }
+                                },
+                                onDictate = onDictate,
+                            )
                         }
                     }
                 }
@@ -533,88 +501,75 @@ internal fun FreefallApp(
 }
 
 @Composable
+internal fun CommandDock(content: @Composable () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        color = colors.surfaceContainer,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        border = LocalFreefallColors.current.border,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) { content() }
+    }
+}
+
+@Composable
 private fun FreefallTopBar(
     session: SessionUiState,
     ready: Boolean,
     onOpenSettings: () -> Unit,
 ) {
-    val extra = LocalFreefallColors.current
     val colors = MaterialTheme.colorScheme
+    val extra = LocalFreefallColors.current
     Row(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 18.dp, vertical = 12.dp),
+        modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 20.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         FreefallWordmark()
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (session.active) {
-                val activeVirtual = session.virtualDisplay && session.phase != SessionPhase.CONNECTING
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = if (activeVirtual) colors.primaryContainer else colors.tertiaryContainer,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        LeadGlyph(
-                            kind = if (session.phase == SessionPhase.CONNECTING) LeadGlyphKind.SPINNER else LeadGlyphKind.FILLED,
-                            color = if (activeVirtual) colors.primary else extra.amber,
-                        )
-                        Text(
-                            text =
-                                when {
-                                    session.phase == SessionPhase.CONNECTING -> "מתחבר"
-                                    session.speaking -> "מדבר"
-                                    session.virtualDisplay -> "מסך ברקע"
-                                    else -> "מושהה"
-                                },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (activeVirtual) colors.onPrimaryContainer else colors.onTertiaryContainer,
-                        )
-                    }
-                }
-            } else if (ready) {
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = colors.surfaceContainerLow,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        LeadGlyph(LeadGlyphKind.FILLED, extra.success)
-                        Text(
-                            text = "מוכן",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.onSurface,
-                        )
-                    }
-                }
-            }
-            Surface(
-                onClick = onOpenSettings,
-                shape = MaterialTheme.shapes.small,
-                color = colors.surfaceContainerLow,
-                modifier = Modifier.size(48.dp),
+        Spacer(Modifier.weight(1f))
+        if (session.active || ready) {
+            val connecting = session.active && session.phase == SessionPhase.CONNECTING
+            val paused = session.active && !session.virtualDisplay && !session.speaking && !connecting
+            val accent by animateColorAsState(
+                targetValue = if (paused) extra.amber else extra.success,
+                animationSpec = tween(200),
+                label = "Session status",
+            )
+            Row(
+                modifier = Modifier.background(accent.copy(alpha = 0.09f), CircleShape).padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        SettingsIcon,
-                        contentDescription = "הגדרות",
-                        tint = colors.onSurfaceVariant,
-                        modifier = Modifier.size(21.dp),
-                    )
-                }
+                LeadGlyph(if (connecting) LeadGlyphKind.RING else LeadGlyphKind.FILLED, accent)
+                Text(
+                    text =
+                        when {
+                            !session.active -> "מוכן"
+                            connecting -> "מתחבר"
+                            session.speaking -> "מדבר"
+                            paused -> "מושהה"
+                            session.phase == SessionPhase.THINKING -> "חושב"
+                            session.phase == SessionPhase.ACTING -> "פועל"
+                            else -> "מסך ברקע"
+                        },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.onSurface,
+                )
+            }
+        }
+        Surface(
+            onClick = onOpenSettings,
+            shape = MaterialTheme.shapes.small,
+            color = colors.surfaceContainer,
+            border = extra.border,
+            modifier = Modifier.size(48.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(SettingsIcon, contentDescription = "הגדרות", tint = colors.onSurfaceVariant, modifier = Modifier.size(22.dp))
             }
         }
     }
@@ -649,36 +604,16 @@ private fun ReadyAndSetupContent(
     val shizukuInstalled = screenControl.isShizukuInstalled(shizukuSupported)
     val virtualDisplayReady = virtualDisplaySupported && screenControl.shizukuReady
 
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Text(
-            text =
-                when {
-                    account == null -> "ברוכים הבאים"
-                    !screenControl.ready -> "הגדרת השליטה במסך"
-                    else -> "איך אפשר לעזור?"
-                },
-            style = MaterialTheme.typography.headlineSmall,
-            modifier = Modifier.weight(1f),
-        )
-        Canvas(Modifier.width(62.dp).height(44.dp)) {
-            val bars = listOf(0.16f, 0.42f, 0.76f, 0.5f, 0.92f, 0.6f, 0.32f, 0.12f)
-            bars.forEachIndexed { index, fraction ->
-                val x = size.width * (index + 0.5f) / bars.size
-                val half = center.y * fraction
-                drawLine(
-                    color = if (index == bars.lastIndex) colors.tertiary else colors.primary.copy(alpha = 0.45f + fraction * 0.55f),
-                    start = Offset(x, center.y - half),
-                    end = Offset(x, center.y + half),
-                    strokeWidth = 4.dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
-            }
-        }
-    }
+    Text(
+        text =
+            when {
+                account == null -> "ברוכים הבאים"
+                !screenControl.ready -> "הגדרת השליטה במסך"
+                else -> "איך אפשר לעזור?"
+            },
+        style = MaterialTheme.typography.headlineMedium,
+        modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp),
+    )
 
     if (account == null) {
         SignInCard(
@@ -704,29 +639,23 @@ private fun ReadyAndSetupContent(
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Text(
-                    if (shizukuInstalled) {
-                        "הפעל נגישות מובנית כדי לעבוד מיד, או חבר את Shizuku למסך ברקע."
-                    } else {
-                        "הפעל נגישות מובנית כדי שצנחן יוכל לראות ולפעול על המסך, בלי אפליקציות חיצוניות."
+                    when {
+                        Build.VERSION.SDK_INT < 30 -> "חבר שרת Portal מקומי דרך הגדרות השליטה במסך."
+                        shizukuInstalled -> "הפעל נגישות מובנית כדי לעבוד מיד, או חבר את Shizuku למסך ברקע."
+                        else -> "הפעל נגישות מובנית כדי שצנחן יוכל לראות ולפעול על המסך, בלי אפליקציות חיצוניות."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.onSurfaceVariant,
                 )
                 if (Build.VERSION.SDK_INT >= 33) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = colors.surfaceContainer,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text =
-                                "באנדרואיד 13+: קודם נסה להפעיל את הנגישות. אם המתג חסום באפור ('הגדרה מוגבלת'), " +
-                                    "לחץ על 'פרטי אפליקציה' ← 3 נקודות (⋮) ← אפשר הגדרות מוגבלות, וחזור להפעיל.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
-                            modifier = Modifier.padding(12.dp),
-                        )
-                    }
+                    Hairline()
+                    Text(
+                        text =
+                            "באנדרואיד 13+: קודם נסה להפעיל את הנגישות. אם המתג חסום באפור ('הגדרה מוגבלת'), " +
+                                "לחץ על 'פרטי אפליקציה' ← 3 נקודות (⋮) ← אפשר הגדרות מוגבלות, וחזור להפעיל.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
                 }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -784,96 +713,65 @@ private fun ReadyAndSetupContent(
                             Text("פתח Shizuku")
                         }
                     }
-                    FilledTonalButton(
-                        onClick = onOpenSettings,
-                        shape = MaterialTheme.shapes.small,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Text("עוד אפשרויות")
+                    if (Build.VERSION.SDK_INT < 30) {
+                        Button(onClick = onOpenSettings, modifier = Modifier.heightIn(min = 48.dp)) { Text("הגדר Portal") }
+                    } else {
+                        TextButton(onClick = onOpenSettings) { Text("עוד אפשרויות") }
                     }
                 }
             }
         }
     }
 
-    // Main controls card
-    SurfaceGroup {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .toggleable(value = settings.liveMic, role = Role.Switch, onValueChange = onLiveMicChange)
-                        .padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = colors.primaryContainer.copy(alpha = 0.7f),
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(DictateIcon, contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
-                    }
-                }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("מיקרופון חי", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        if (settings.liveMic) "דבר בעברית מעל כל אפליקציה" else "הקלד או הכתיב בקשות ידנית",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.onSurfaceVariant,
-                    )
-                }
-                Switch(checked = settings.liveMic, onCheckedChange = null)
-            }
-            HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.7f))
-            Row(
-                modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenSettings).padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = colors.secondaryContainer,
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        FreefallMark(size = 20.dp)
-                    }
-                }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("שכבת Skydive ורמת חשיבה", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        if (canDrawOverlay) {
-                            buildList {
-                                if (settings.showInk) add("ציורים")
-                                if (settings.tapFeedback) add("חיווי הקשות")
-                                if (settings.floatingPill) add("בועה צפה")
-                            }.ifEmpty { listOf("שכבת תצוגה פעילה") }.joinToString(", ")
-                        } else {
-                            "תשובות בתוך צנחן ובהתראה"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.onSurfaceVariant,
-                    )
-                }
-                if (!canDrawOverlay && Build.VERSION.SDK_INT >= 26) {
-                    TextButton(onClick = { context.openOverlayPermissionSettings() }) { Text("אפשר") }
-                } else {
-                    Surface(
-                        shape = MaterialTheme.shapes.small,
-                        color = colors.surfaceContainer,
-                    ) {
-                        Text(
-                            effortLabelHebrew(settings.effort),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.onSurface,
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                        )
-                    }
-                }
-            }
+    val micTint by animateColorAsState(
+        targetValue = if (settings.liveMic) colors.primary else colors.onSurfaceVariant,
+        animationSpec = tween(200),
+        label = "Microphone",
+    )
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(MaterialTheme.shapes.medium)
+                .background(colors.surfaceContainer)
+                .border(extra.border, MaterialTheme.shapes.medium),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .toggleable(value = settings.liveMic, role = Role.Switch, onValueChange = onLiveMicChange)
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("מיקרופון", style = MaterialTheme.typography.titleSmall, color = micTint, modifier = Modifier.weight(1f))
+            Switch(
+                checked = settings.liveMic,
+                onCheckedChange = null,
+                thumbContent = { Icon(DictateIcon, contentDescription = null, modifier = Modifier.size(16.dp)) },
+            )
+        }
+        Spacer(Modifier.width(1.dp).height(32.dp).background(extra.hairline))
+        Column(
+            modifier = Modifier.weight(1f).clickable(onClick = onOpenSettings).padding(horizontal = 12.dp, vertical = 12.dp),
+        ) {
+            Text("חשיבה · ${effortLabelHebrew(settings.effort)}", style = MaterialTheme.typography.titleSmall)
+            Text(
+                text =
+                    if (canDrawOverlay) {
+                        buildList {
+                            if (settings.showInk) add("ציור")
+                            if (settings.tapFeedback) add("הקשות")
+                            if (settings.floatingPill) add("בועה")
+                        }.ifEmpty { listOf("שכבה פעילה") }.joinToString(" · ")
+                    } else {
+                        "ללא שכבת ציור"
+                    },
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant,
+            )
         }
     }
     if (virtualDisplayReady) {
@@ -887,82 +785,95 @@ private fun ReadyAndSetupContent(
 
     if (account != null && screenControl.ready) {
         val suggestions =
-            if (virtualDisplayReady) {
-                listOf(
-                    "תסביר מה יש על המסך",
-                    "תעבור למסך ברקע ותבדוק התראות",
-                    "פתח הגדרות Wi-Fi",
-                )
-            } else {
-                listOf(
-                    "תסביר מה יש על המסך",
-                    "פתח ווצאפ ותבדוק הודעות חדשות",
-                    "פתח הגדרות Wi-Fi",
-                )
+            remember(virtualDisplayReady) {
+                if (virtualDisplayReady) {
+                    listOf(
+                        "תסביר מה יש על המסך",
+                        "תעבור למסך ברקע ותבדוק התראות",
+                        "פתח הגדרות Wi-Fi",
+                    )
+                } else {
+                    listOf(
+                        "תסביר מה יש על המסך",
+                        "פתח ווצאפ ותבדוק הודעות חדשות",
+                        "פתח הגדרות Wi-Fi",
+                    )
+                }
             }
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column {
             SectionLabel("אפשר להתחיל כאן")
-            suggestions.forEach { sample ->
+            Spacer(Modifier.height(8.dp))
+            suggestions.forEachIndexed { index, sample ->
+                if (index > 0) Hairline()
                 Row(
                     modifier =
                         Modifier
                             .fillMaxWidth()
                             .clickable { onPickSuggestion(sample) }
-                            .heightIn(min = 48.dp)
-                            .padding(horizontal = 6.dp),
+                            .heightIn(min = 56.dp)
+                            .padding(horizontal = 4.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Text(sample, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                    Text("↙", style = MaterialTheme.typography.titleLarge, color = colors.primary)
+                    Icon(InsertPromptIcon, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
                 }
             }
         }
     }
 
-    SectionLabel("חיבורים והרשאות")
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        StatusChip(
-            label =
-                account?.plan?.let { "ChatGPT ${it.replaceFirstChar(Char::uppercase)}" } ?: if (account != null) "ChatGPT" else "התחברות",
-            active = account != null,
-            accent = if (account != null) extra.success else extra.amber,
-            onClick = { if (account == null) onStartSignIn() else onOpenSettings() },
-        )
-        StatusChip(
-            label = screenControl.activeRoute?.label ?: "שליטה במסך",
-            active = screenControl.ready,
-            accent = if (screenControl.ready) extra.success else extra.amber,
-            onClick = {
-                when {
-                    screenControl.ready -> onOpenSettings()
-                    shizukuInstalled -> onRequestShizuku()
-                    Build.VERSION.SDK_INT >= 30 -> onOpenAccessibilitySettings()
-                    else -> onOpenSettings()
-                }
-            },
-        )
-        StatusChip(
-            label = if (canDrawOverlay) "שכבת ציור פעילה" else "שכבת ציור כבויה",
-            active = canDrawOverlay,
-            accent = if (canDrawOverlay) colors.primary else colors.onSurfaceVariant,
-            onClick = {
-                if (!canDrawOverlay && Build.VERSION.SDK_INT >= 26) context.openOverlayPermissionSettings() else onOpenSettings()
-            },
-        )
-        if (virtualDisplayReady && settings.virtualDisplay) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SectionLabel("חיבורים והרשאות")
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             StatusChip(
-                label = "מסך ברקע כברירת מחדל",
-                active = true,
-                accent = colors.primary,
-                onClick = onOpenSettings,
+                label =
+                    account?.plan?.let { "ChatGPT ${it.replaceFirstChar(Char::uppercase)}" }
+                        ?: if (account != null) "ChatGPT" else "התחברות",
+                active = account != null,
+                accent = if (account != null) extra.success else extra.amber,
+                onClick = { if (account == null) onStartSignIn() else onOpenSettings() },
             )
+            StatusChip(
+                label = screenControl.activeRoute?.label ?: "שליטה במסך",
+                active = screenControl.ready,
+                accent = if (screenControl.ready) extra.success else extra.amber,
+                onClick = {
+                    when {
+                        screenControl.ready -> onOpenSettings()
+                        shizukuInstalled -> onRequestShizuku()
+                        Build.VERSION.SDK_INT >= 30 -> onOpenAccessibilitySettings()
+                        else -> onOpenSettings()
+                    }
+                },
+            )
+            StatusChip(
+                label =
+                    if (canDrawOverlay) {
+                        "שכבת ציור פעילה"
+                    } else if (Build.VERSION.SDK_INT >= 26) {
+                        "אפשר שכבת ציור"
+                    } else {
+                        "שכבת ציור כבויה"
+                    },
+                active = canDrawOverlay,
+                accent = if (canDrawOverlay) colors.primary else colors.onSurfaceVariant,
+                onClick = {
+                    if (!canDrawOverlay && Build.VERSION.SDK_INT >= 26) context.openOverlayPermissionSettings() else onOpenSettings()
+                },
+            )
+            if (virtualDisplayReady && settings.virtualDisplay) {
+                StatusChip(
+                    label = "מסך ברקע כברירת מחדל",
+                    active = true,
+                    accent = colors.primary,
+                    onClick = onOpenSettings,
+                )
+            }
         }
     }
-
     if (!lastReply.isNullOrBlank()) {
         ReplyCard(reply = lastReply, label = "תשובה אחרונה")
     }
@@ -982,29 +893,23 @@ internal fun SignInCard(
     signInState: SignInState,
     onStartSignIn: () -> Unit,
     onCancelSignIn: () -> Unit,
+    dockedAction: Boolean = false,
 ) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     SurfaceGroup {
         Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth().animateContentSize(tween(200)),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Text("התחברות עם ChatGPT", style = MaterialTheme.typography.titleMedium)
+            Text("התחברות עם ChatGPT", style = MaterialTheme.typography.titleLarge)
             when (signInState) {
                 SignInState.Idle -> {
                     Text(
-                        "צנחן מתחבר ישירות ל-OpenAI Skydive באמצעות מנוי ה-ChatGPT שלך.",
+                        "החיבור ל־OpenAI Skydive נעשה באמצעות מנוי ה־ChatGPT שלך. בשלב הבא יופיע קוד חד־פעמי לאישור בדפדפן.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
                     )
-                    Button(
-                        onClick = onStartSignIn,
-                        shape = MaterialTheme.shapes.small,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    ) {
-                        Text("התחבר עם קוד מכשיר", style = MaterialTheme.typography.labelLarge)
-                    }
                 }
 
                 SignInState.Requesting -> {
@@ -1019,80 +924,72 @@ internal fun SignInCard(
 
                 is SignInState.Waiting -> {
                     Text(
-                        "הזן את הקוד החד-פעמי הזה בדפדפן כדי לאשר את צנחן:",
+                        "הקוד יועתק בפתיחת הדפדפן. יש להדביק אותו שם כדי לאשר את החיבור.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
                     )
-                    Surface(
-                        shape = MaterialTheme.shapes.small,
-                        color = colors.surfaceContainer,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        SelectionContainer {
-                            Text(
-                                text = signInState.userCode,
-                                style = DeviceCodeTextStyle,
-                                color = colors.onSurface,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
-                            )
-                        }
+                    Hairline()
+                    SelectionContainer {
+                        Text(
+                            text = signInState.userCode,
+                            style = DeviceCodeTextStyle,
+                            color = colors.primary,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        FilledTonalButton(
-                            onClick = { copyText(context, signInState.userCode, "קוד התחברות") },
-                            shape = MaterialTheme.shapes.small,
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-                        ) {
-                            Text("העתק קוד")
-                        }
-                        Button(
-                            onClick = {
-                                copyText(context, signInState.userCode, "קוד התחברות")
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, signInState.verificationUrl.toUri()))
-                                }
-                            },
-                            shape = MaterialTheme.shapes.small,
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-                        ) {
-                            Text("פתח בדפדפן")
-                        }
-                    }
+                    Hairline()
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                            Text("ממתין לאישור…", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-                        }
+                        LeadGlyph(LeadGlyphKind.RING, colors.primary)
+                        Text(
+                            "ממתין לאישור",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { copyText(context, signInState.userCode, "קוד התחברות") }) { Text("העתק קוד") }
                         TextButton(onClick = onCancelSignIn) { Text("ביטול") }
                     }
                 }
 
                 is SignInState.Failed -> {
                     Text(signInState.message, style = MaterialTheme.typography.bodyMedium, color = colors.error)
-                    Button(
-                        onClick = onStartSignIn,
-                        shape = MaterialTheme.shapes.small,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    ) {
-                        Text("נסה שוב")
-                    }
                 }
             }
+            if (!dockedAction) SignInAction(signInState, onStartSignIn)
         }
     }
+}
+
+@Composable
+internal fun SignInAction(
+    state: SignInState,
+    onStartSignIn: () -> Unit,
+) {
+    val context = LocalContext.current
+    val label =
+        when (state) {
+            SignInState.Idle -> "התחבר עם קוד מכשיר"
+            SignInState.Requesting -> "מבקש קוד…"
+            is SignInState.Waiting -> "פתח בדפדפן"
+            is SignInState.Failed -> "נסה שוב"
+        }
+    Button(
+        onClick = {
+            if (state is SignInState.Waiting) {
+                copyText(context, state.userCode, "קוד התחברות")
+                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, state.verificationUrl.toUri())) }
+            } else {
+                onStartSignIn()
+            }
+        },
+        enabled = state != SignInState.Requesting,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+    ) { Text(label) }
 }
 
 @Composable
@@ -1106,8 +1003,8 @@ private fun ActiveSessionContent(
     val colors = MaterialTheme.colorScheme
 
     Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
             text =
@@ -1162,7 +1059,7 @@ private fun ActiveSessionContent(
     if (session.steps.isNotEmpty()) {
         var expanded by rememberSaveable { mutableStateOf(false) }
         SurfaceGroup {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.animateContentSize(tween(200)), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { expanded = !expanded },
                     verticalAlignment = Alignment.CenterVertically,
@@ -1180,7 +1077,7 @@ private fun ActiveSessionContent(
                     )
                 }
                 if (expanded) {
-                    HorizontalDivider(color = colors.outlineVariant)
+                    Hairline()
                     session.steps.takeLast(30).forEach { step ->
                         Text(
                             text = "#${step.number} [${step.status}] ${step.detail}",
@@ -1237,7 +1134,8 @@ private fun ErrorBanner(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
-        color = colors.errorContainer,
+        color = colors.surfaceContainer,
+        border = BorderStroke(0.5.dp, colors.tertiary.copy(alpha = 0.45f)),
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -1247,14 +1145,15 @@ private fun ErrorBanner(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                LeadGlyph(LeadGlyphKind.FILLED, colors.tertiary)
                 Text(
                     text = message,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = colors.onErrorContainer,
+                    color = colors.onSurface,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = onDismiss) {
-                    Text("סגור", color = colors.onErrorContainer)
+                IconButton(onClick = onDismiss) {
+                    Icon(CloseIcon, contentDescription = "סגור", tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
                 }
             }
             if (onRestartShizuku != null || onOpenShizuku != null) {
@@ -1268,7 +1167,7 @@ private fun ErrorBanner(
                             shape = MaterialTheme.shapes.small,
                             modifier = Modifier.heightIn(min = 36.dp),
                         ) {
-                            Text("אתחל שירות עזר", color = colors.onErrorContainer)
+                            Text("אתחל שירות עזר", color = colors.onSurface)
                         }
                     }
                     if (onOpenShizuku != null) {
@@ -1277,7 +1176,7 @@ private fun ErrorBanner(
                             shape = MaterialTheme.shapes.small,
                             modifier = Modifier.heightIn(min = 36.dp),
                         ) {
-                            Text("פתח Shizuku", color = colors.onErrorContainer)
+                            Text("פתח Shizuku", color = colors.onSurface)
                         }
                     }
                 }
@@ -1296,12 +1195,13 @@ private fun StatusChip(
     val colors = MaterialTheme.colorScheme
     Surface(
         onClick = onClick,
-        shape = MaterialTheme.shapes.small,
-        color = if (active) accent.copy(alpha = 0.09f) else colors.surfaceContainer,
-        modifier = Modifier.heightIn(min = 48.dp),
+        shape = CircleShape,
+        color = colors.surfaceContainerLow,
+        border = LocalFreefallColors.current.border,
+        modifier = Modifier.heightIn(min = 40.dp),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
@@ -1326,36 +1226,26 @@ private fun ComposerBar(
     onDictate: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    Row(
+    val hasText = draft.isNotBlank()
+    val fill by animateColorAsState(
+        targetValue = if (hasText) colors.primary else colors.surfaceContainerHigh,
+        animationSpec = tween(180),
+        label = "Composer action",
+    )
+    OutlinedTextField(
+        value = draft,
+        onValueChange = onDraftChange,
         modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        OutlinedTextField(
-            value = draft,
-            onValueChange = onDraftChange,
-            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-            placeholder = { Text(placeholder, color = colors.onSurfaceVariant) },
-            maxLines = 3,
-            shape = MaterialTheme.shapes.medium,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-            keyboardActions = KeyboardActions(onSend = { onSend() }),
-            colors =
-                OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = colors.surfaceContainer,
-                    unfocusedContainerColor = colors.surfaceContainer,
-                    focusedBorderColor = colors.primary,
-                    unfocusedBorderColor = Color.Transparent,
-                ),
-        )
-        val hasText = draft.isNotBlank()
-        Surface(
-            onClick = if (hasText) onSend else onDictate,
-            shape = MaterialTheme.shapes.small,
-            color = if (hasText) colors.primary else colors.surfaceContainerHigh,
-            modifier = Modifier.size(48.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
+        placeholder = { Text(placeholder, color = colors.onSurfaceVariant) },
+        maxLines = 3,
+        shape = RoundedCornerShape(28.dp),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+        keyboardActions = KeyboardActions(onSend = { onSend() }),
+        trailingIcon = {
+            IconButton(
+                onClick = if (hasText) onSend else onDictate,
+                modifier = Modifier.padding(end = 4.dp).size(48.dp).background(fill, CircleShape),
+            ) {
                 Icon(
                     imageVector = if (hasText) SendIcon else DictateIcon,
                     contentDescription = if (hasText) "שלח" else "הכתבה",
@@ -1363,8 +1253,15 @@ private fun ComposerBar(
                     modifier = Modifier.size(20.dp),
                 )
             }
-        }
-    }
+        },
+        colors =
+            OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = colors.surfaceContainerLow,
+                unfocusedContainerColor = colors.surfaceContainerLow,
+                focusedBorderColor = colors.primary,
+                unfocusedBorderColor = LocalFreefallColors.current.hairline,
+            ),
+    )
 }
 
 @Composable
@@ -1380,30 +1277,40 @@ private fun VirtualDisplayPreviewCard(
     val colors = MaterialTheme.colorScheme
     var expanded by rememberSaveable { mutableStateOf(false) }
 
-    SurfaceGroup {
+    val live = preview != null && !preview.bitmap.isRecycled
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = colors.surfaceContainerLow,
+        shape = MaterialTheme.shapes.large,
+        border = LocalFreefallColors.current.border,
+    ) {
         Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                LeadGlyph(if (live) LeadGlyphKind.FILLED else LeadGlyphKind.RING, colors.primary)
                 Text(
-                    text = "תצוגה חיה של המסך ברקע",
+                    text = if (live) "תצוגה חיה" else "מסך ברקע",
                     style = MaterialTheme.typography.labelLarge,
-                    color = colors.primary,
+                    modifier = Modifier.weight(1f),
                 )
-                if (preview != null) {
-                    TextButton(onClick = { expanded = true }) {
-                        Text("הגדל")
-                    }
+                if (live) {
+                    Text(
+                        "${preview.screenWidth} × ${preview.screenHeight}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                    TextButton(onClick = { expanded = true }) { Text("הגדל") }
                 }
             }
 
-            if (preview != null && !preview.bitmap.isRecycled) {
+            if (live) {
                 VirtualDisplayViewport(
                     preview = preview,
                     modifier = Modifier.heightIn(max = 420.dp),
@@ -1547,7 +1454,7 @@ private fun VirtualDisplayViewport(
             modifier
                 .aspectRatio(aspect)
                 .clip(shape)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+                .border(LocalFreefallColors.current.border, shape)
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)

@@ -14,8 +14,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,6 +34,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -39,7 +42,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -194,6 +196,7 @@ internal fun SettingsSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         containerColor = MaterialTheme.colorScheme.surface,
         tonalElevation = 0.dp,
     ) {
@@ -229,6 +232,7 @@ internal fun SettingsSheet(
             Text("הגדרות", style = MaterialTheme.typography.headlineSmall)
             TextButton(onClick = onDismiss) { Text("סיום") }
         }
+        Hairline(Modifier.padding(top = 8.dp))
         Column(
             modifier =
                 Modifier
@@ -236,7 +240,7 @@ internal fun SettingsSheet(
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // 1. Reasoning effort
             SectionLabel("רמת חשיבה", trailing = "מהסשן הבא")
@@ -249,7 +253,7 @@ internal fun SettingsSheet(
             // 1b. Custom instructions
             SectionLabel("הוראות אישיות למודל", trailing = "אופציונלי")
             SurfaceGroup {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
                         "מתווסף לכל סשן כדי לכוון את הסגנון או הכללים של Skydive.",
                         style = MaterialTheme.typography.bodyMedium,
@@ -292,7 +296,7 @@ internal fun SettingsSheet(
                                         Toast.makeText(context, "ההוראות האישיות נשמרו.", Toast.LENGTH_SHORT).show()
                                     },
                                     shape = MaterialTheme.shapes.small,
-                                    modifier = Modifier.heightIn(min = 42.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp),
                                 ) {
                                     Text("שמור")
                                 }
@@ -305,7 +309,7 @@ internal fun SettingsSheet(
             // 1c. Quick shortcuts permissions & on-device memory
             SectionLabel("קיצורים מהירים וזיכרון אישי", trailing = "${memoryEntries.size}/${MemoryLogic.MAX_ENTRIES}")
             SurfaceGroup {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (contactsGranted && callGranted) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("הרשאות קיצורי דרך", style = MaterialTheme.typography.titleMedium)
@@ -326,7 +330,7 @@ internal fun SettingsSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text("אנשי קשר (לווצאפ וחיוג לפי שם)", style = MaterialTheme.typography.titleMedium)
                                     Text(
                                         "מאפשר פתיחת צ׳אט ווצאפ וחיוג מיידי לפי שם איש קשר.",
@@ -337,7 +341,7 @@ internal fun SettingsSheet(
                                 TextButton(onClick = onRequestContacts) { Text("אפשר") }
                             }
                         }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Hairline()
                         if (callGranted) {
                             CompactGrantedRow(title = "חיוג ישיר")
                         } else {
@@ -346,7 +350,7 @@ internal fun SettingsSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text("חיוג ישיר", style = MaterialTheme.typography.titleMedium)
                                     Text(
                                         "אופציונלי. בלעדיו החייגן ייפתח עם המספר מוכן ללחיצה.",
@@ -358,13 +362,13 @@ internal fun SettingsSheet(
                             }
                         }
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Hairline()
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("זיכרון מקומי על המכשיר", style = MaterialTheme.typography.titleMedium)
                             Text(
                                 "נשמר מקומית, נשלח ל-Skydive בתחילת כל סשן ונמחק בהתנתקות.",
@@ -377,7 +381,7 @@ internal fun SettingsSheet(
                         }
                     }
                     AnimatedVisibility(visible = showMemoryEditor) {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             OutlinedTextField(
                                 value = memoryKeyDraft,
                                 onValueChange = { memoryKeyDraft = it.take(MemoryLogic.MAX_KEY_CHARS) },
@@ -407,7 +411,7 @@ internal fun SettingsSheet(
                                     },
                                     enabled = memoryKeyDraft.isNotBlank() && memoryValueDraft.isNotBlank(),
                                     shape = MaterialTheme.shapes.small,
-                                    modifier = Modifier.heightIn(min = 42.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp),
                                 ) {
                                     Text("שמור בזיכרון")
                                 }
@@ -422,6 +426,7 @@ internal fun SettingsSheet(
                         )
                     } else {
                         memoryEntries.forEach { entry ->
+                            Hairline()
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -504,7 +509,7 @@ internal fun SettingsSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("עוזר קולי", style = MaterialTheme.typography.titleMedium)
                         Text(
                             assistantSummary,
@@ -548,10 +553,7 @@ internal fun SettingsSheet(
                     }
                     AnimatedVisibility(visible = canDrawOverlay) {
                         Column {
-                            HorizontalDivider(
-                                Modifier.padding(vertical = 8.dp),
-                                color = MaterialTheme.colorScheme.outlineVariant,
-                            )
+                            Hairline(Modifier.padding(vertical = 8.dp))
                             SettingSwitchRow(
                                 title = "בועת שליטה צפה",
                                 subtitle = "כפתורי שליטה קומפקטיים הניתנים לגרירה מעל המסך",
@@ -560,10 +562,7 @@ internal fun SettingsSheet(
                             )
                             AnimatedVisibility(visible = settings.floatingPill) {
                                 Column {
-                                    HorizontalDivider(
-                                        Modifier.padding(vertical = 8.dp),
-                                        color = MaterialTheme.colorScheme.outlineVariant,
-                                    )
+                                    Hairline(Modifier.padding(vertical = 8.dp))
                                     Row(
                                         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -587,20 +586,14 @@ internal fun SettingsSheet(
                                     }
                                 }
                             }
-                            HorizontalDivider(
-                                Modifier.padding(vertical = 8.dp),
-                                color = MaterialTheme.colorScheme.outlineVariant,
-                            )
+                            Hairline(Modifier.padding(vertical = 8.dp))
                             SettingSwitchRow(
                                 title = "הצג הקשות של Skydive",
                                 subtitle = "אנימציית אדוות והחלקות בזמן פעולה",
                                 checked = settings.tapFeedback,
                                 onCheckedChange = onTapFeedbackChange,
                             )
-                            HorizontalDivider(
-                                Modifier.padding(vertical = 8.dp),
-                                color = MaterialTheme.colorScheme.outlineVariant,
-                            )
+                            Hairline(Modifier.padding(vertical = 8.dp))
                             SettingSwitchRow(
                                 title = "הצג ציורים והערות",
                                 subtitle = "מסתיר ציורים בלי למחוק אותם",
@@ -609,10 +602,7 @@ internal fun SettingsSheet(
                             )
                             AnimatedVisibility(visible = settings.showInk) {
                                 Column {
-                                    HorizontalDivider(
-                                        Modifier.padding(vertical = 8.dp),
-                                        color = MaterialTheme.colorScheme.outlineVariant,
-                                    )
+                                    Hairline(Modifier.padding(vertical = 8.dp))
                                     SettingSwitchRow(
                                         title = "נקה ציורים בסיום",
                                         subtitle = "מסיר סימונים אוטומטית כשהסשן מסתיים",
@@ -653,7 +643,8 @@ internal fun SettingsSheet(
                         }
                         OutlinedButton(
                             onClick = onSignOut,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                            border = LocalFreefallColors.current.border,
+                            shape = MaterialTheme.shapes.small,
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                         ) {
                             Text("התנתק")
@@ -665,9 +656,26 @@ internal fun SettingsSheet(
             // 6. About & MIT attribution
             SectionLabel("אודות וקרדיטים")
             SurfaceGroup {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("צנחן (Tzanhan) v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
-                    ProjectLink("יוצר ומתחזק: נאור חרמון (@hermon586)", "https://github.com/hermon586/tzanhan")
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        FreefallMark(size = 40.dp)
+                        Column(Modifier.weight(1f)) {
+                            Text("צנחן (Tzanhan) v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "עוזר קולי בעברית לאנדרואיד",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Hairline()
+                    Text("פיתוח ותחזוקה", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    ProjectLink("נאור חרמון (@hermon586)", "https://github.com/hermon586/tzanhan")
+                    Hairline()
                     Text(
                         "מבוסס על פרויקט הקוד הפתוח Freefall מאת Ivan Malison, תחת רישיון MIT.",
                         style = MaterialTheme.typography.bodyMedium,
@@ -691,13 +699,19 @@ private fun ProjectLink(
 ) {
     val uriHandler = LocalUriHandler.current
     val context = LocalContext.current
-    TextButton(
-        onClick = {
-            runCatching { uriHandler.openUri(url) }.onFailure {
-                Toast.makeText(context, "לא ניתן לפתוח את הקישור בדפדפן.", Toast.LENGTH_SHORT).show()
-            }
-        },
-    ) { Text(label) }
+    Row(
+        modifier =
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) {
+                runCatching { uriHandler.openUri(url) }.onFailure {
+                    Toast.makeText(context, "לא ניתן לפתוח את הקישור בדפדפן.", Toast.LENGTH_SHORT).show()
+                }
+            },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(label, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+        Text("↖", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+    }
 }
 
 internal fun SettingsSnapshot.canUseLockedAssistant(
@@ -762,7 +776,7 @@ private fun ColumnScope.ScreenControlSection(
             }
         }
         SurfaceGroup {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 RouteStatusRow(checkNotNull(accessibilityRoute))
                 if (Build.VERSION.SDK_INT >= 30) {
                     if (accessibilityRoute.health == ScreenRouteStatus.Health.READY) {
@@ -806,7 +820,7 @@ private fun ColumnScope.ScreenControlSection(
                         }
                     }
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Hairline()
                 Row(
                     modifier =
                         Modifier
@@ -817,13 +831,13 @@ private fun ColumnScope.ScreenControlSection(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            "אפשרויות מתקדמות: Shizuku (מסך ברקע) / Portal",
+                            "אפשרויות מתקדמות",
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Text(
-                            "לשליטה במסך נפרד ברקע, מצב נעול או שרת Portal מקומי",
+                            "מסך ברקע, שימוש כשהמכשיר נעול וחיבור לשרת מקומי",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -835,8 +849,8 @@ private fun ColumnScope.ScreenControlSection(
                     )
                 }
                 AnimatedVisibility(visible = showAdvanced) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Hairline()
                         Text(
                             "עדיפות מסלול שליטה",
                             style = MaterialTheme.typography.labelMedium,
@@ -848,7 +862,7 @@ private fun ColumnScope.ScreenControlSection(
                             onSelect = onPreferredRouteChange,
                         )
                         if (shizukuSupported && shizukuRoute != null) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Hairline()
                             RouteStatusRow(shizukuRoute)
                             FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
@@ -881,7 +895,7 @@ private fun ColumnScope.ScreenControlSection(
                             }
                         }
                         if (portalRoute != null) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Hairline()
                             RouteStatusRow(portalRoute)
                             FilledTonalButton(
                                 onClick = { showPortalEditor = !showPortalEditor },
@@ -952,9 +966,9 @@ private fun ColumnScope.ScreenControlSection(
         }
 
     SurfaceGroup {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             visibleRoutes.forEachIndexed { index, route ->
-                if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                if (index > 0) Hairline()
                 RouteStatusRow(route)
             }
             FlowRow(
@@ -1072,8 +1086,8 @@ private fun PortalEditorBlock(
     onRefreshRoutes: () -> Unit,
     onSave: () -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Hairline()
         Text(
             "שרת Portal מקומי (127.0.0.1)",
             style = MaterialTheme.typography.labelMedium,
@@ -1119,11 +1133,11 @@ private fun PortalEditorBlock(
 private fun GrantedPermissionBadge(label: String) {
     val extra = LocalFreefallColors.current
     Surface(
-        shape = MaterialTheme.shapes.small,
+        shape = CircleShape,
         color = extra.success.copy(alpha = 0.1f),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -1142,7 +1156,7 @@ private fun CompactGrantedRow(title: String) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
         GrantedPermissionBadge("מאושר")
@@ -1215,6 +1229,7 @@ private fun VoiceAssistantSettingsPage(
         Text("עוזר קולי", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
         TextButton(onClick = onDone) { Text("סיום") }
     }
+    Hairline(Modifier.padding(top = 8.dp))
     Column(
         modifier =
             Modifier
@@ -1222,11 +1237,11 @@ private fun VoiceAssistantSettingsPage(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         SectionLabel("הגדרה והרשאות")
         SurfaceGroup {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1241,7 +1256,7 @@ private fun VoiceAssistantSettingsPage(
                         LeadGlyph(LeadGlyphKind.FILLED, LocalFreefallColors.current.success)
                     }
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Hairline()
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1262,10 +1277,10 @@ private fun VoiceAssistantSettingsPage(
                     }
                 }
                 if (Build.VERSION.SDK_INT >= 37) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Hairline()
                     HeadsetPermissionRow()
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Hairline()
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1291,7 +1306,7 @@ private fun VoiceAssistantSettingsPage(
                     }
                 }
                 if (showShizukuRow) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Hairline()
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1320,9 +1335,9 @@ private fun VoiceAssistantSettingsPage(
                     }
                 }
                 AnimatedVisibility(visible = virtualDisplayReady) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Hairline()
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("תצוגה וירטואלית (מסך ברקע)", style = MaterialTheme.typography.titleMedium)
                             Text(
                                 screenControl.virtualDisplayStatus?.let(::hebrewStatusText)
@@ -1331,7 +1346,7 @@ private fun VoiceAssistantSettingsPage(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Hairline()
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1357,7 +1372,7 @@ private fun VoiceAssistantSettingsPage(
                         }
                     }
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Hairline()
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1390,9 +1405,9 @@ private fun VoiceAssistantSettingsPage(
         val showNotifSummary = (virtualDisplayReady && canReadNotifications) || settings.shareNotificationSummary
         SectionLabel("הפעלה והקראה קולית")
         SurfaceGroup {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 AnimatedVisibility(visible = showHandsFree) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         SettingSwitchRow(
                             title = "מסך ברקע ללא ידיים",
                             subtitle =
@@ -1401,11 +1416,11 @@ private fun VoiceAssistantSettingsPage(
                             checked = settings.assistantHandsFree,
                             onCheckedChange = onAssistantHandsFreeChange,
                         )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Hairline()
                     }
                 }
                 AnimatedVisibility(visible = showAllowLocked) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         SettingSwitchRow(
                             title = "אפשר שימוש כשהמסך נעול",
                             subtitle =
@@ -1417,11 +1432,11 @@ private fun VoiceAssistantSettingsPage(
                             checked = settings.allowLockedAssistant,
                             onCheckedChange = onAllowLockedChange,
                         )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Hairline()
                     }
                 }
                 AnimatedVisibility(visible = showNotifSummary) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         SettingSwitchRow(
                             title = "שתף תקציר התראות",
                             subtitle =
@@ -1429,7 +1444,7 @@ private fun VoiceAssistantSettingsPage(
                             checked = settings.shareNotificationSummary,
                             onCheckedChange = onNotificationSummaryChange,
                         )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Hairline()
                     }
                 }
                 if (!virtualDisplayReady && virtualDisplaySupported) {
@@ -1438,9 +1453,9 @@ private fun VoiceAssistantSettingsPage(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Hairline()
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         if (virtualDisplayReady) "הקראת תשובות (TTS) על המסך הראשי" else "הקראת תשובות בקול (TTS)",
                         style = MaterialTheme.typography.titleMedium,
@@ -1465,7 +1480,7 @@ private fun VoiceAssistantSettingsPage(
 
         // 3. Interrupting (relevant only when Tzanhan is the default assistant)
         AnimatedVisibility(visible = defaultAssistant) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 SectionLabel("עצירה באמצע")
                 SurfaceGroup {
                     SettingSwitchRow(
@@ -1488,19 +1503,20 @@ internal fun SectionLabel(
     trailing: String? = null,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp).padding(top = 10.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp).padding(top = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(
             text = title,
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.weight(1f).padding(end = 8.dp),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (trailing != null) {
             Text(
                 text = trailing,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -1515,7 +1531,8 @@ internal fun SurfaceGroup(
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = LocalFreefallColors.current.border,
     ) {
         Box(Modifier.padding(16.dp)) { content() }
     }
@@ -1537,7 +1554,7 @@ private fun SettingSwitchRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
             Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -1557,10 +1574,10 @@ private fun RouteStatusRow(route: ScreenRouteStatus) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         LeadGlyph(glyph, color)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(route.label, style = MaterialTheme.typography.titleMedium)
             Text(
                 hebrewStatusText(route.detail),
@@ -1583,20 +1600,26 @@ internal fun SegmentedRow(
             Modifier
                 .fillMaxWidth()
                 .selectableGroup()
-                .clip(RoundedCornerShape(14.dp))
-                .background(colors.surfaceContainer)
-                .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                .clip(MaterialTheme.shapes.small)
+                .background(colors.surfaceContainerLow)
+                .border(LocalFreefallColors.current.border, MaterialTheme.shapes.small)
+                .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         options.forEach { (value, label) ->
             val isSelected = value == selected
+            val fill by animateColorAsState(
+                targetValue = if (isSelected) colors.primaryContainer else Color.Transparent,
+                animationSpec = tween(180),
+                label = "Option selection",
+            )
             Box(
                 modifier =
                     Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(if (isSelected) colors.surfaceContainerLow else Color.Transparent)
+                        .clip(MaterialTheme.shapes.extraSmall)
+                        .background(fill)
                         .selectable(selected = isSelected, role = Role.RadioButton) { onSelect(value) }
                         .padding(horizontal = 2.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center,
@@ -1604,7 +1627,7 @@ internal fun SegmentedRow(
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelMedium,
-                    color = if (isSelected) colors.primary else colors.onSurfaceVariant,
+                    color = if (isSelected) colors.onPrimaryContainer else colors.onSurfaceVariant,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
             }
