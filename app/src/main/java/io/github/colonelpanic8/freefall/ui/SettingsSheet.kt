@@ -479,7 +479,12 @@ internal fun SettingsSheet(
                 buildList {
                     if (defaultAssistant) add("עוזר ברירת מחדל")
                     if (virtualDisplayAvailable && settings.assistantHandsFree) add("מסך ברקע ללא ידיים")
-                    if (virtualDisplayAvailable && settings.allowLockedAssistant) add("פועל גם כשנעול")
+                    if (virtualDisplayAvailable &&
+                        settings.allowLockedAssistant &&
+                        (settings.assistantHandsFree || settings.virtualDisplay)
+                    ) {
+                        add("פועל גם כשנעול")
+                    }
                     if (virtualDisplayAvailable && canReadNotifications && settings.shareNotificationSummary) {
                         add("תקציר התראות פעיל")
                     }

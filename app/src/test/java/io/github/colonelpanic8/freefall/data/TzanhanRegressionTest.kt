@@ -232,4 +232,44 @@ class TzanhanRegressionTest {
             ),
         )
     }
+
+    @Test
+    fun settingsInitialDefaultsPersistAcrossFreshLaunchesAndDetectLegacyUpgrade() {
+        // Fresh install writes explicit false defaults for both flags on first load.
+        assertEquals(
+            false to false,
+            FreefallSettings.resolveInitialDefaults(
+                existingKeys = emptySet(),
+                missingHandsFree = true,
+                missingOnboarding = true,
+            ),
+        )
+        // Second launch after fresh install (even if live_mic or onboarding_done was later written): no migration overwrite.
+        assertEquals(
+            null to null,
+            FreefallSettings.resolveInitialDefaults(
+                existingKeys = setOf("live_mic", "assistant_hands_free", "onboarding_done"),
+                missingHandsFree = false,
+                missingOnboarding = false,
+            ),
+        )
+        // Legacy upgrade from earlier build (prefs non-empty, onboarding_done missing): preserve handsFree=true and skip onboarding.
+        assertEquals(
+            true to true,
+            FreefallSettings.resolveInitialDefaults(
+                existingKeys = setOf("live_mic", "effort"),
+                missingHandsFree = true,
+                missingOnboarding = true,
+            ),
+        )
+        // Legacy upgrade where user explicitly saved assistant_hands_free earlier: don't overwrite handsFree, skip onboarding.
+        assertEquals(
+            null to true,
+            FreefallSettings.resolveInitialDefaults(
+                existingKeys = setOf("live_mic", "assistant_hands_free"),
+                missingHandsFree = false,
+                missingOnboarding = true,
+            ),
+        )
+    }
 }

@@ -263,7 +263,12 @@ internal fun OnboardingScreen(
                                 style = MaterialTheme.typography.headlineSmall,
                             )
                             Text(
-                                text = "הפעל את שירות הנגישות המובנה כדי שצנחן יראה את המסך וילחץ/יקליד בשבילך — בלי אפליקציות חיצוניות.",
+                                text =
+                                    if (Build.VERSION.SDK_INT >= 30) {
+                                        "הפעל את שירות הנגישות המובנה כדי שצנחן יראה את המסך וילחץ/יקליד בשבילך — בלי אפליקציות חיצוניות."
+                                    } else {
+                                        "חבר שרת Portal מקומי כדי שצנחן יראה את המסך וילחץ/יקליד בשבילך."
+                                    },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.onSurfaceVariant,
                             )
