@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 128-unit brand mark, centred at 54dp so it stays inside the 66dp adaptive safe zone. -->
+    <group
+        android:scaleX="0.5"
+        android:scaleY="0.5"
+        android:translateX="22"
+        android:translateY="22">
+        <path
+            android:fillColor="#8EDBC2"
+            android:pathData="M64,10 A23,54 0 0 0 41,64 Q25.5,52 10,64 A54,54 0 0 1 64,10 Z M64,10 A54,54 0 0 1 118,64 Q102.5,52 87,64 A23,54 0 0 0 64,10 Z M11.21,67.07 A4.5,4.5 0 0 1 17.79,60.93 L57.06,102.97 A9.5,9.5 0 0 0 70.94,102.97 L110.21,60.93 A4.5,4.5 0 0 1 116.79,67.07 L77.52,109.12 A18.5,18.5 0 0 1 50.48,109.12 Z" />
+        <path
+            android:fillColor="#BDF4DF"
+            android:pathData="M64,10 A16.5,54 0 0 1 80.5,64 Q64,52 47.5,64 A16.5,54 0 0 1 64,10 Z" />
+        <path
+            android:fillColor="#FFB38A"
+            android:pathData="M64,72.5 A12.5,12.5 0 1 1 64,97.5 A12.5,12.5 0 1 1 64,72.5 Z" />
+    </group>
+</vector>

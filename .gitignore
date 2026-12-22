@@ -1,0 +1,28 @@
+# Gradle & Kotlin
+.gradle/
+.kotlin/
+build/
+app/build/
+captures/
+*.hprof
+
+# Local & IDE config
+local.properties
+.idea/
+*.iml
+.DS_Store
+
+# Signing keys & secrets (NEVER commit)
+*.jks
+*.keystore
+keystore.properties
+google-services.json
+
+# Traces, recordings, OAuth dumps
+*.log
+*.trace
+*.pcap
+*.mp4
+*.wav
+oauth*.json
+tokens*.json

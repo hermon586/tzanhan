@@ -1,0 +1,557 @@
+package io.github.colonelpanic8.freefall.control
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Path
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.util.Log
+import android.view.Display
+import android.view.KeyEvent
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.annotation.RequiresApi
+import io.github.colonelpanic8.freefall.skydive.ScreenFrame
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import java.io.ByteArrayOutputStream
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlin.io.encoding.Base64
+
+internal object AccessibilityTextLogic {
+    fun decodeBase64Text(encoded: String): String = if (encoded.isEmpty()) "" else Base64.decode(encoded).decodeToString()
+
+    fun mergeText(
+        existing: String,
+        incoming: String,
+        clear: Boolean,
+        selectionStart: Int = -1,
+        selectionEnd: Int = -1,
+    ): String {
+        if (clear || existing.isEmpty()) return incoming
+        if (incoming.isEmpty()) return existing
+        if (selectionStart in 0..existing.length && selectionEnd in selectionStart..existing.length) {
+            return existing.substring(0, selectionStart) + incoming + existing.substring(selectionEnd)
+        }
+        return existing + incoming
+    }
+
+    fun backspaceText(
+        existing: String,
+        selectionStart: Int = -1,
+        selectionEnd: Int = -1,
+    ): String {
+        if (existing.isEmpty()) return ""
+        if (selectionStart in 0..existing.length && selectionEnd in selectionStart..existing.length) {
+            return if (selectionEnd > selectionStart) {
+                existing.substring(0, selectionStart) + existing.substring(selectionEnd)
+            } else if (selectionStart > 0) {
+                existing.substring(0, selectionStart - 1) + existing.substring(selectionStart)
+            } else {
+                existing
+            }
+        }
+        return existing.dropLast(1)
+    }
+}
+
+class FreefallAccessibilityService : AccessibilityService() {
+    private val captureMutex = Mutex()
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+        mutableConnected.value = true
+        Log.i(TAG, "Built-in accessibility service connected")
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // Commands and screenshots are driven on demand by the active Skydive session.
+    }
+
+    override fun onInterrupt() {
+        Log.w(TAG, "Built-in accessibility service interrupted")
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        if (instance === this) {
+            instance = null
+            mutableConnected.value = false
+        }
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        if (instance === this) {
+            instance = null
+            mutableConnected.value = false
+        }
+        super.onDestroy()
+    }
+
+    internal suspend fun captureScreenFrame(): ScreenFrame {
+        if (Build.VERSION.SDK_INT < 30) {
+            throw PortalCommandFailure("נגישות מובנית דורשת אנדרואיד 11 ומעלה.", dispatched = false)
+        }
+        return captureMutex.withLock {
+            var attempt = 0
+            while (true) {
+                try {
+                    return@withLock takeScreenshotOnce()
+                } catch (rateLimited: ScreenshotRateLimited) {
+                    attempt++
+                    if (attempt >= MAX_RATE_LIMIT_RETRIES) {
+                        throw PortalCommandFailure(
+                            "צילום המסך בנגישות הוגבל זמנית בקצב.",
+                            dispatched = true,
+                            recoverable = true,
+                        )
+                    }
+                    delay(RATE_LIMIT_BACKOFF_MS)
+                }
+            }
+            @Suppress("UNREACHABLE_CODE")
+            error("Unreachable")
+        }
+    }
+
+    @RequiresApi(30)
+    private suspend fun takeScreenshotOnce(): ScreenFrame =
+        withTimeoutOrNull(SCREENSHOT_TIMEOUT_MS) {
+            suspendCancellableCoroutine { continuation ->
+                takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    mainExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: ScreenshotResult) {
+                            val buffer = screenshot.hardwareBuffer
+                            var hardwareBitmap: Bitmap? = null
+                            var softwareBitmap: Bitmap? = null
+                            try {
+                                hardwareBitmap = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
+                                if (hardwareBitmap == null) {
+                                    if (continuation.isActive) {
+                                        continuation.resumeWithException(
+                                            PortalCommandFailure("לא ניתן לעבד את תמונת המסך מהנגישות.", recoverable = true),
+                                        )
+                                    }
+                                    return
+                                }
+                                softwareBitmap = hardwareBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                                if (softwareBitmap == null) {
+                                    if (continuation.isActive) {
+                                        continuation.resumeWithException(
+                                            PortalCommandFailure("לא ניתן להעתיק את תמונת המסך.", recoverable = true),
+                                        )
+                                    }
+                                    return
+                                }
+                                val frame = ScreenFrame.scaled(softwareBitmap)
+                                softwareBitmap = null
+                                if (continuation.isActive) {
+                                    continuation.resume(frame) { _, value, _ -> value.close() }
+                                } else {
+                                    frame.close()
+                                }
+                            } catch (e: Throwable) {
+                                softwareBitmap?.recycle()
+                                if (continuation.isActive) continuation.resumeWithException(e)
+                            } finally {
+                                hardwareBitmap?.recycle()
+                                buffer.close()
+                            }
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            if (!continuation.isActive) return
+                            when {
+                                errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> {
+                                    continuation.resumeWithException(ScreenshotRateLimited())
+                                }
+
+                                Build.VERSION.SDK_INT >= 34 && errorCode == ERROR_TAKE_SCREENSHOT_SECURE_WINDOW -> {
+                                    continuation.resumeWithException(CaptureRejected(secure = true))
+                                }
+
+                                errorCode == ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS -> {
+                                    continuation.resumeWithException(
+                                        PortalCommandFailure("שירות הנגישות איבד הרשאה לצלם את המסך.", dispatched = false),
+                                    )
+                                }
+
+                                else -> {
+                                    continuation.resumeWithException(
+                                        PortalCommandFailure(
+                                            "צילום המסך בשירות הנגישות נכשל (קוד $errorCode).",
+                                            recoverable = true,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    },
+                )
+            }
+        } ?: throw PortalCommandFailure("צילום המסך בשירות הנגישות חרג מזמן ההמתנה.", recoverable = true)
+
+    internal suspend fun executeCommand(command: PortalCommand): Boolean =
+        when (command.method) {
+            "tap" -> {
+                val x = command.intParam("x").coerceAtLeast(0).toFloat()
+                val y = command.intParam("y").coerceAtLeast(0).toFloat()
+                val duration = command.gestureMs.coerceIn(25L, 250L)
+                val path = Path().apply { moveTo(x, y) }
+                dispatchSingleGesture(
+                    GestureDescription
+                        .Builder()
+                        .addStroke(GestureDescription.StrokeDescription(path, 0L, duration))
+                        .build(),
+                    duration,
+                )
+            }
+
+            "swipe" -> {
+                val sx = command.intParam("startX").coerceAtLeast(0).toFloat()
+                val sy = command.intParam("startY").coerceAtLeast(0).toFloat()
+                val ex = command.intParam("endX").coerceAtLeast(0).toFloat()
+                val ey = command.intParam("endY").coerceAtLeast(0).toFloat()
+                val duration = command.intParam("duration", 300).toLong().coerceIn(50L, 5_000L)
+                val path =
+                    Path().apply {
+                        moveTo(sx, sy)
+                        lineTo(ex, ey)
+                    }
+                dispatchSingleGesture(
+                    GestureDescription
+                        .Builder()
+                        .addStroke(GestureDescription.StrokeDescription(path, 0L, duration))
+                        .build(),
+                    duration,
+                )
+            }
+
+            "pinch" -> {
+                val sAx = command.intParam("startAX").coerceAtLeast(0).toFloat()
+                val sAy = command.intParam("startAY").coerceAtLeast(0).toFloat()
+                val eAx = command.intParam("endAX").coerceAtLeast(0).toFloat()
+                val eAy = command.intParam("endAY").coerceAtLeast(0).toFloat()
+                val sBx = command.intParam("startBX").coerceAtLeast(0).toFloat()
+                val sBy = command.intParam("startBY").coerceAtLeast(0).toFloat()
+                val eBx = command.intParam("endBX").coerceAtLeast(0).toFloat()
+                val eBy = command.intParam("endBY").coerceAtLeast(0).toFloat()
+                val duration = command.intParam("duration", 300).toLong().coerceIn(50L, 5_000L)
+                val pathA =
+                    Path().apply {
+                        moveTo(sAx, sAy)
+                        lineTo(eAx, eAy)
+                    }
+                val pathB =
+                    Path().apply {
+                        moveTo(sBx, sBy)
+                        lineTo(eBx, eBy)
+                    }
+                dispatchSingleGesture(
+                    GestureDescription
+                        .Builder()
+                        .addStroke(GestureDescription.StrokeDescription(pathA, 0L, duration))
+                        .addStroke(GestureDescription.StrokeDescription(pathB, 0L, duration))
+                        .build(),
+                    duration,
+                )
+            }
+
+            "global" -> {
+                val action = command.intParam("action")
+                withContext(Dispatchers.Main.immediate) { performGlobalAction(action) }
+            }
+
+            "keyboard/key" -> {
+                val keyCode = command.intParam("key_code")
+                withContext(Dispatchers.Main.immediate) { handleKeyCode(keyCode) }
+            }
+
+            "keyboard/input" -> {
+                val encoded =
+                    command.params["base64_text"]
+                        ?.jsonPrimitive
+                        ?.contentOrNull
+                        .orEmpty()
+                val clear = command.params["clear"]?.jsonPrimitive?.booleanOrNull == true
+                val text = AccessibilityTextLogic.decodeBase64Text(encoded)
+                withContext(Dispatchers.Main.immediate) { handleTextInput(text, clear) }
+            }
+
+            else -> {
+                throw PortalCommandFailure("פקודה לא נתמכת בשירות הנגישות: ${command.method}", dispatched = false)
+            }
+        }
+
+    private suspend fun dispatchSingleGesture(
+        gesture: GestureDescription,
+        durationMs: Long,
+    ): Boolean =
+        withContext(Dispatchers.Main.immediate) {
+            withTimeoutOrNull(durationMs + GESTURE_TIMEOUT_PADDING_MS) {
+                suspendCancellableCoroutine { continuation ->
+                    val accepted =
+                        dispatchGesture(
+                            gesture,
+                            object : GestureResultCallback() {
+                                override fun onCompleted(gestureDescription: GestureDescription?) {
+                                    if (continuation.isActive) continuation.resume(true)
+                                }
+
+                                override fun onCancelled(gestureDescription: GestureDescription?) {
+                                    if (continuation.isActive) continuation.resume(false)
+                                }
+                            },
+                            null,
+                        )
+                    if (!accepted && continuation.isActive) {
+                        continuation.resume(false)
+                    }
+                }
+            } ?: false
+        }
+
+    private fun handleKeyCode(keyCode: Int): Boolean =
+        when (keyCode) {
+            KeyEvent.KEYCODE_BACK -> {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+            }
+
+            KeyEvent.KEYCODE_HOME -> {
+                performGlobalAction(GLOBAL_ACTION_HOME)
+            }
+
+            KeyEvent.KEYCODE_APP_SWITCH -> {
+                performGlobalAction(GLOBAL_ACTION_RECENTS)
+            }
+
+            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                val node = findFocusedEditableNode() ?: return false
+                if (Build.VERSION.SDK_INT >= 30 &&
+                    node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                ) {
+                    true
+                } else {
+                    handleTextInput("\n", clear = false)
+                }
+            }
+
+            KeyEvent.KEYCODE_DEL -> {
+                val node = findFocusedEditableNode() ?: return false
+                val existing = currentNodeText(node)
+                val updated =
+                    AccessibilityTextLogic.backspaceText(
+                        existing = existing,
+                        selectionStart = node.textSelectionStart,
+                        selectionEnd = node.textSelectionEnd,
+                    )
+                setNodeText(node, updated)
+            }
+
+            else -> {
+                false
+            }
+        }
+
+    private fun handleTextInput(
+        text: String,
+        clear: Boolean,
+    ): Boolean {
+        val node = findFocusedEditableNode() ?: return false
+        val existing = currentNodeText(node)
+        val updated =
+            AccessibilityTextLogic.mergeText(
+                existing = existing,
+                incoming = text,
+                clear = clear,
+                selectionStart = node.textSelectionStart,
+                selectionEnd = node.textSelectionEnd,
+            )
+        if (setNodeText(node, updated)) {
+            moveCursorToEnd(node, updated.length)
+            return true
+        }
+        return pasteViaClipboard(node, text, clear, existing.length)
+    }
+
+    private fun currentNodeText(node: AccessibilityNodeInfo): String {
+        if (Build.VERSION.SDK_INT >= 26 && node.isShowingHintText) return ""
+        return node.text?.toString().orEmpty()
+    }
+
+    private fun setNodeText(
+        node: AccessibilityNodeInfo,
+        value: String,
+    ): Boolean {
+        val args =
+            Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
+            }
+        return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    private fun moveCursorToEnd(
+        node: AccessibilityNodeInfo,
+        length: Int,
+    ) {
+        val args =
+            Bundle().apply {
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, length)
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, length)
+            }
+        node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)
+    }
+
+    private fun pasteViaClipboard(
+        node: AccessibilityNodeInfo,
+        text: String,
+        clear: Boolean,
+        existingLength: Int,
+    ): Boolean {
+        val clipboard = getSystemService(ClipboardManager::class.java) ?: return false
+        if (clear && existingLength > 0) {
+            val selectAll =
+                Bundle().apply {
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, existingLength)
+                }
+            node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selectAll)
+        }
+        clipboard.setPrimaryClip(ClipData.newPlainText("freefall", text))
+        return node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+    }
+
+    private fun findFocusedEditableNode(): AccessibilityNodeInfo? {
+        findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let { focused ->
+            if (focused.isEditable) return focused
+        }
+        rootInActiveWindow?.let { root ->
+            findEditableInTree(root)?.let { return it }
+        }
+        val windowList = windows ?: return null
+        for (window in windowList) {
+            val root = window.root ?: continue
+            findEditableInTree(root)?.let { return it }
+        }
+        return null
+    }
+
+    private fun findEditableInTree(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var fallbackEditable: AccessibilityNodeInfo? = null
+        var visited = 0
+        while (queue.isNotEmpty() && visited < MAX_NODE_SCAN) {
+            val current = queue.removeFirst()
+            visited++
+            if (current.isEditable && current.isVisibleToUser) {
+                if (current.isFocused) return current
+                if (fallbackEditable == null) fallbackEditable = current
+            }
+            for (i in 0 until current.childCount) {
+                current.getChild(i)?.let(queue::addLast)
+            }
+        }
+        return fallbackEditable
+    }
+
+    private fun PortalCommand.intParam(
+        name: String,
+        default: Int = 0,
+    ): Int = params[name]?.jsonPrimitive?.intOrNull ?: default
+
+    private class ScreenshotRateLimited : Exception()
+
+    companion object {
+        private const val TAG = "FreefallA11yService"
+        private const val SCREENSHOT_TIMEOUT_MS = 4_000L
+        private const val GESTURE_TIMEOUT_PADDING_MS = 3_000L
+        private const val RATE_LIMIT_BACKOFF_MS = 250L
+        private const val MAX_RATE_LIMIT_RETRIES = 5
+        private const val MAX_NODE_SCAN = 256
+
+        @Volatile
+        private var instance: FreefallAccessibilityService? = null
+
+        private val mutableConnected = MutableStateFlow(false)
+        val connected: StateFlow<Boolean> = mutableConnected.asStateFlow()
+
+        val supported: Boolean get() = Build.VERSION.SDK_INT >= 30
+
+        val isRunning: Boolean get() = instance != null
+
+        internal fun activeService(): FreefallAccessibilityService? = instance
+
+        fun isEnabledInSettings(context: Context): Boolean {
+            val enabled =
+                Settings.Secure.getString(
+                    context.contentResolver,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                ) ?: return false
+            val target = ComponentName(context.applicationContext, FreefallAccessibilityService::class.java)
+            return enabled
+                .split(':')
+                .mapNotNull(ComponentName::unflattenFromString)
+                .any { it == target }
+        }
+
+        fun openSettings(context: Context): Boolean =
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+                true
+            }.getOrDefault(false)
+    }
+}
+
+internal class AccessibilityScreenTransport : ScreenTransport {
+    override suspend fun command(
+        command: PortalCommand,
+        canRetry: () -> Boolean,
+    ): Boolean {
+        val service =
+            FreefallAccessibilityService.activeService()
+                ?: throw PortalCommandFailure("שירות הנגישות המובנה אינו פעיל.", dispatched = false)
+        return service.executeCommand(command)
+    }
+
+    suspend fun captureFrame(): ScreenFrame {
+        val service =
+            FreefallAccessibilityService.activeService()
+                ?: throw PortalCommandFailure("שירות הנגישות המובנה אינו פעיל.", dispatched = false)
+        return service.captureScreenFrame()
+    }
+
+    override suspend fun screenshot(): ByteArray {
+        val frame = captureFrame()
+        return frame.use {
+            val out = ByteArrayOutputStream()
+            it.bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            out.toByteArray()
+        }
+    }
+}

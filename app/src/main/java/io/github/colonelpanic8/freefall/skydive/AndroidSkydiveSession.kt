@@ -1,0 +1,1216 @@
+package io.github.colonelpanic8.freefall.skydive
+
+import android.app.KeyguardManager
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
+import android.media.AudioManager
+import android.os.Build
+import android.os.PowerManager
+import android.os.SystemClock
+import android.util.Log
+import android.view.Display
+import android.widget.Toast
+import androidx.core.graphics.createBitmap
+import io.github.colonelpanic8.freefall.assistant.HeadsetRequest
+import io.github.colonelpanic8.freefall.control.AppLauncher
+import io.github.colonelpanic8.freefall.control.CaptureRejected
+import io.github.colonelpanic8.freefall.control.PhoneShortcuts
+import io.github.colonelpanic8.freefall.control.PortalCommand
+import io.github.colonelpanic8.freefall.control.PortalCommandFailure
+import io.github.colonelpanic8.freefall.control.ScreenPoint
+import io.github.colonelpanic8.freefall.control.ScreenTransport
+import io.github.colonelpanic8.freefall.control.ShizukuControlHost
+import io.github.colonelpanic8.freefall.control.ShizukuUnavailableException
+import io.github.colonelpanic8.freefall.data.FreefallMemoryStore
+import io.github.colonelpanic8.freefall.data.FreefallSettings
+import io.github.colonelpanic8.freefall.data.OverlayRestMode
+import io.github.colonelpanic8.freefall.data.TtsMode
+import io.github.colonelpanic8.freefall.skydive.overlay.FreefallHudOverlay
+import io.github.colonelpanic8.freefall.skydive.overlay.HudActions
+import io.github.colonelpanic8.freefall.skydive.overlay.HudTone
+import io.github.colonelpanic8.freefall.skydive.overlay.SkydiveInkOverlay
+import io.github.colonelpanic8.freefall.skydive.overlay.overlayPermissionGranted
+import io.github.colonelpanic8.freefall.ui.hebrewStatusText
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.webrtc.JavaI420Buffer
+import org.webrtc.PeerConnectionFactory
+import org.webrtc.VideoFrame
+import org.webrtc.YuvHelper
+import java.io.IOException
+import java.nio.ByteBuffer
+import kotlin.math.hypot
+
+data class VirtualPreviewFrame(
+    val bitmap: Bitmap,
+    val screenWidth: Int,
+    val screenHeight: Int,
+)
+
+internal class ScreenRoute(
+    val name: String,
+    val transport: ScreenTransport,
+    val problem: suspend () -> String? = { null },
+    val report: (String?) -> Unit = {},
+    val capture: suspend () -> ScreenFrame = {
+        val png = transport.screenshot()
+        ScreenFrame.scaled(checkNotNull(BitmapFactory.decodeByteArray(png, 0, png.size)))
+    },
+    val supportsPinch: Boolean = false,
+    val virtualDisplay: Boolean = false,
+    val prepare: suspend () -> Unit = {},
+    val release: suspend () -> Unit = {},
+)
+
+internal class AndroidSkydiveSession(
+    context: Context,
+    private val factory: ScreenWebRtcFactory,
+    signaler: SkydiveSignaling,
+    private val budget: StartupBudget,
+    private val routes: List<ScreenRoute>,
+    private val settings: FreefallSettings,
+    private val memoryStore: FreefallMemoryStore? = null,
+    private val backgroundSince: StateFlow<Long?> = MutableStateFlow(0L),
+    private val forceTts: Boolean = false,
+    private val headset: HeadsetRequest? = null,
+    private val mainRoutes: List<ScreenRoute> = emptyList(),
+    private val virtualRouteFactory: (() -> ScreenRoute)? = null,
+    private val signalerFactory: ((virtualDisplay: Boolean, ttsReplies: Boolean, continuationNote: String?) -> SkydiveSignaling)? = null,
+    private val activeDisplayId: () -> Int = { Display.DEFAULT_DISPLAY },
+    private val microphone: () -> String? = { "This session has no microphone." },
+    private val unavailable: () -> String?,
+    private val onOpenApp: (openSettings: Boolean) -> Unit = {},
+    private val onEndRequested: () -> Unit = {},
+    private val onSwitchToBackgroundRequested: () -> Unit = {},
+    private val onMuteChanged: (Boolean) -> Unit = {},
+    private val onMicrophoneIssue: (String?) -> Unit = {},
+    private val onSpeakingChanged: (Boolean) -> Unit = {},
+    private val onPreviewFrame: (VirtualPreviewFrame?) -> Unit = {},
+    private val onDisplayModeChanged: (virtualDisplay: Boolean) -> Unit = {},
+) : SkydiveSession {
+    private val keyguard = checkNotNull(context.getSystemService(KeyguardManager::class.java))
+    private val power = checkNotNull(context.getSystemService(PowerManager::class.java))
+    private val app = context.applicationContext
+    private val density = app.resources.displayMetrics.density
+
+    private var inkOverlay: SkydiveInkOverlay? = null
+    private var hudOverlay: FreefallHudOverlay? = null
+    private var keepBannerOnClose = false
+
+    @Volatile private var activeVideo: ScreenVideo? = null
+
+    @Volatile private var activeSignaler: SkydiveSignaling = signaler
+
+    @Volatile private var dynamicForceTts: Boolean = forceTts
+    private lateinit var route: ScreenRoute
+    private lateinit var display: SkydiveDisplay
+
+    @Volatile private lateinit var peer: SkydivePeer
+
+    @Volatile private var connecting = true
+    private var announceListening = false
+    private var serviceLabel: String? = null
+    private var lastActionLabel: String? = null
+    private var activeTone = HudTone.LISTENING
+    private val screenLevel = MicrophoneLevel()
+    private val level = { screenLevel.level }
+    private var listeningFactory: PeerConnectionFactory? = null
+    private val audio = checkNotNull(app.getSystemService(AudioManager::class.java))
+    private val inputs = Mutex()
+    private val tts = FreefallTts(app, ::onTtsSpeakingChanged)
+
+    @Volatile private var stopped = false
+
+    @Volatile private var userMuted = false
+
+    @Volatile private var ttsSpeaking = false
+
+    @Volatile override var streamProblem: String? = null
+        private set
+    override val backend get() = route.name
+    override val supportsPinch get() = ::route.isInitialized && route.supportsPinch
+    override val supportsBackgroundSwitch get() = virtualRouteFactory != null && mainRoutes.isNotEmpty() && signalerFactory != null
+    private val isVirtual get() = ::route.isInitialized && route.virtualDisplay
+
+    @Volatile private var virtualSince = System.currentTimeMillis()
+
+    @Volatile private var silent: String? = null
+    override val microphoneProblem
+        get() =
+            when {
+                userMuted -> "Microphone muted"
+                else -> silent ?: microphone() ?: "The microphone could not start.".takeIf { screenLevel.failed }
+            }
+    override val events get() = peer.events
+
+    @Volatile private var cursor: ScreenPoint? = null
+
+    @Volatile private var frameFor: Long? = null
+    override val visibleSinceMillis: Long?
+        get() = if (isVirtual) virtualSince.takeIf { it == frameFor } else backgroundSince.value?.takeIf { it == frameFor }
+    override val overlayProblem: String?
+        get() =
+            when {
+                isVirtual -> "Freefall is running on a virtual display"
+                backgroundSince.value == null -> "Freefall is open"
+                !overlayPermissionGranted(app) -> "allow Freefall to display over other apps to see drawings"
+                else -> null
+            }
+
+    private val inputGenerationFlow = MutableStateFlow(0L)
+    private val inputGeneration get() = inputGenerationFlow.value
+    private val inputCompleted = Channel<Unit>(Channel.CONFLATED)
+
+    @Volatile private var sentGeneration = -1L
+
+    @Volatile private var lastObservedVirtualSequence = 0L
+
+    @Volatile private var minVirtualSequence = 0L
+
+    @Volatile private var virtualLaunchDeadlineNanos = 0L
+    override val frameAfterInput get() = sentGeneration == inputGeneration && inputGeneration % 2L == 0L
+
+    private val hudActions =
+        object : HudActions {
+            override fun onToggleMute() = toggleMute()
+
+            override fun onClearInk() {
+                if (Build.VERSION.SDK_INT >= 26) inkOverlay?.clearMarks()
+            }
+
+            override fun onOpenApp() = onOpenApp(false)
+
+            override fun onOpenSettings() = onOpenApp(true)
+
+            override fun onEndSession() = onEndRequested()
+
+            override fun onSwitchToBackground() = onSwitchToBackgroundRequested()
+
+            override fun onSetEffort(effort: String) = settings.setEffort(effort)
+
+            override fun onSetTapFeedback(enabled: Boolean) = settings.setTapFeedback(enabled)
+
+            override fun onSetShowInk(enabled: Boolean) {
+                settings.setShowInk(enabled)
+                if (Build.VERSION.SDK_INT >= 26) inkOverlay?.setMarksVisible(enabled)
+            }
+
+            override fun onSetRestMode(mode: OverlayRestMode) = settings.setRestMode(mode)
+
+            override fun onBoundsChanged() {
+                if (Build.VERSION.SDK_INT >= 26) inkOverlay?.refreshLayout()
+            }
+        }
+
+    fun toggleMute() {
+        if (stopped || silent != null) return
+        userMuted = !userMuted
+        if (!userMuted) {
+            mediaHealthy = false
+            sampleAt = 0L
+        }
+        syncMicrophone()
+        onMuteChanged(microphoneProblem != null)
+        if (!isVirtual && Build.VERSION.SDK_INT >= 26 && backgroundSince.value != null) {
+            updateHud(listening = microphoneProblem == null)
+        }
+    }
+
+    override fun interrupt() {
+        connecting = true
+        tts.stop()
+        syncMicrophone()
+    }
+
+    fun deactivate() {
+        if (stopped) return
+        stopped = true
+        tts.close()
+        syncMicrophone()
+    }
+
+    private fun syncMicrophone() {
+        if (!::peer.isInitialized || !peer.connected) return
+        val authorized = !connecting && !stopped && microphoneProblem == null && (isVirtual || backgroundSince.value != null)
+        peer.listen(authorized && !ttsSpeaking)
+    }
+
+    private fun onTtsSpeakingChanged(speaking: Boolean) {
+        ttsSpeaking = speaking
+        onSpeakingChanged(speaking)
+        syncMicrophone()
+    }
+
+    private fun speakIfEnabled(text: String) {
+        if (!connecting && !stopped && shouldSpeakReply()) tts.speak(text)
+    }
+
+    private fun shouldSpeakReply(): Boolean =
+        isVirtual ||
+            dynamicForceTts ||
+            when (settings.current.ttsMode) {
+                TtsMode.OFF -> false
+                TtsMode.ALWAYS -> true
+                TtsMode.LOCKED -> keyguard.isKeyguardLocked || !power.isInteractive
+                TtsMode.BLUETOOTH -> isBluetoothOrCarAudioActive(app)
+            }
+
+    private fun hideOverlays(keepBanner: Boolean = false) {
+        if (Build.VERSION.SDK_INT >= 26) {
+            inkOverlay?.close()
+            if (!keepBanner) hudOverlay?.close()
+        }
+        inkOverlay = null
+        if (!keepBanner) hudOverlay = null
+        serviceLabel = null
+    }
+
+    private fun currentDetail(): ScreenDetail? = activeVideo?.detail()
+
+    private fun checkScreen(allowLocked: Boolean = isVirtual) {
+        if (stopped) throw SkydiveFailure("Freefall has stopped.")
+        unavailable()?.let { throw SkydiveFailure(it) }
+        if (!allowLocked && (keyguard.isKeyguardLocked || !power.isInteractive)) {
+            throw SkydiveFailure("Unlock the phone before using Freefall.")
+        }
+    }
+
+    override suspend fun connect(goal: String): SkydiveDisplay =
+        withContext(Dispatchers.Default) {
+            val anyVirtual = routes.any { it.virtualDisplay }
+            checkScreen(allowLocked = anyVirtual)
+            budget.run("מפעיל שליטה במסך", 10_000L) { prepareScreen(routes, anyVirtual) }
+            checkScreen()
+            silent = microphone()
+            if (goal.isBlank() || dynamicForceTts) silent?.let { throw SkydiveFailure(it) }
+            if (silent == null) {
+                listeningFactory = factory.createListeningFactory(screenLevel, headset?.preferredInput(audio))
+            }
+            if (shouldSpeakReply()) {
+                withContext(Dispatchers.Main.immediate) { tts.warmUp() }
+            }
+            negotiate(goal)
+        }
+
+    override fun canSwitchDisplay(background: Boolean): String? {
+        if (virtualRouteFactory == null || signalerFactory == null || mainRoutes.isEmpty()) {
+            return "מעבר למסך ברקע אינו זמין במכשיר זה"
+        }
+        if (stopped) return "Freefall has stopped."
+        unavailable()?.let { return it }
+        if (!background && (keyguard.isKeyguardLocked || !power.isInteractive)) {
+            return "Unlock the phone before returning to the main screen."
+        }
+        return null
+    }
+
+    override suspend fun reconnect(): SkydiveDisplay {
+        resetVisualState()
+        return withContext(Dispatchers.Default) {
+            budget.run("סוגר את החיבור הקודם", 4_000L) {
+                peer.close()
+            }
+            checkScreen()
+            signalerFactory?.let { buildSignaler ->
+                val ttsForSignaling = isVirtual || dynamicForceTts || settings.current.ttsMode != TtsMode.OFF
+                activeSignaler = buildSignaler(isVirtual, ttsForSignaling, null)
+            }
+            screenLevel.reset()
+            negotiate("")
+        }
+    }
+
+    override suspend fun switchDisplay(
+        background: Boolean,
+        goal: String,
+        fromModel: Boolean,
+    ): SkydiveDisplay {
+        val buildVirtual = virtualRouteFactory ?: throw SkydiveRejected("מעבר למסך ברקע אינו זמין במכשיר זה")
+        val buildSignaler = signalerFactory ?: throw SkydiveRejected("מעבר למסך ברקע אינו זמין במכשיר זה")
+        if (mainRoutes.isEmpty()) throw SkydiveRejected("מעבר למסך ברקע אינו זמין במכשיר זה")
+        // Validate screen/lock state BEFORE tearing down the active session so a rejected switch doesn't kill it.
+        checkScreen(allowLocked = background)
+        resetVisualState()
+        return withContext(Dispatchers.Default) {
+            budget.run("סוגר את החיבור הקודם", 4_000L) {
+                peer.close()
+            }
+            if (isVirtual != background) {
+                withContext(NonCancellable) {
+                    runCatching { route.release() }
+                }
+                if (background) {
+                    checkScreen(allowLocked = true)
+                    val nextRoute = buildVirtual()
+                    budget.run("פותח מסך פרטי ברקע", 10_000L) {
+                        prepareScreen(listOf(nextRoute), virtual = true)
+                    }
+                    virtualSince = System.currentTimeMillis()
+                    dynamicForceTts = true
+                    withContext(Dispatchers.Main.immediate) { tts.warmUp() }
+                } else {
+                    checkScreen(allowLocked = false)
+                    budget.run("חוזר למסך הראשי", 10_000L) {
+                        prepareScreen(mainRoutes, virtual = false)
+                    }
+                    dynamicForceTts = false
+                }
+                withContext(Dispatchers.Main.immediate) {
+                    onDisplayModeChanged(background)
+                }
+            }
+            val ttsForSignaling = background || dynamicForceTts || settings.current.ttsMode != TtsMode.OFF
+            val continuation = goal.trim().takeIf { fromModel && it.isNotEmpty() }
+            activeSignaler = buildSignaler(background, ttsForSignaling, continuation)
+            checkScreen()
+            screenLevel.reset()
+            val userGoal = if (fromModel) "" else goal
+            val next = negotiate(userGoal)
+            if (background && goal.isBlank()) {
+                withContext(Dispatchers.Main.immediate) {
+                    speakIfEnabled("עברתי למסך ברקע")
+                }
+            }
+            next
+        }
+    }
+
+    override suspend fun openApp(
+        query: String,
+        current: () -> Boolean,
+    ): String {
+        checkScreen()
+        val targetDisplay = if (isVirtual) activeDisplayId() else Display.DEFAULT_DISPLAY
+        val opened =
+            inputs.withLock {
+                if (!current()) throw SkydiveRejected("cancelled")
+                inputGenerationFlow.value += 1L
+                try {
+                    withContext(Dispatchers.IO) {
+                        AppLauncher.launch(app, query, targetDisplay, current)
+                    } ?: throw SkydiveRejected("app not found: $query")
+                } finally {
+                    if (isVirtual) {
+                        minVirtualSequence = lastObservedVirtualSequence + 1L
+                        virtualLaunchDeadlineNanos = System.nanoTime() + 1_500_000_000L
+                    }
+                    inputGenerationFlow.value += 1L
+                    inputCompleted.trySend(Unit)
+                }
+            }
+        withContext(Dispatchers.Main.immediate) {
+            if (!isVirtual && Build.VERSION.SDK_INT >= 26 && overlayProblem == null) {
+                lastActionLabel = "פתיחת $opened"
+                updateHud(tone = HudTone.ACTING, statusOverride = "פותח $opened")
+            }
+        }
+        return opened
+    }
+
+    override suspend fun runLocalAction(
+        action: LocalPhoneAction,
+        current: () -> Boolean,
+    ): String {
+        checkScreen()
+        val targetDisplay = if (isVirtual) activeDisplayId() else Display.DEFAULT_DISPLAY
+        val memoryLookup: (String) -> Pair<String, String>? = { query -> memoryStore?.findPhoneHint(query) }
+        val changesScreen =
+            action is LocalPhoneAction.Navigate ||
+                action is LocalPhoneAction.WhatsApp ||
+                action is LocalPhoneAction.Call
+        val execute: suspend () -> String = {
+            if (!current()) throw SkydiveRejected("cancelled")
+            withContext(Dispatchers.IO) {
+                when (action) {
+                    is LocalPhoneAction.Navigate -> {
+                        PhoneShortcuts.navigate(app, action.destination, targetDisplay, current)
+                    }
+
+                    is LocalPhoneAction.WhatsApp -> {
+                        PhoneShortcuts.openWhatsApp(app, action.recipient, action.message, targetDisplay, memoryLookup, current)
+                    }
+
+                    is LocalPhoneAction.Call -> {
+                        PhoneShortcuts.callContact(app, action.recipient, memoryLookup, current)
+                    }
+
+                    is LocalPhoneAction.Timer -> {
+                        PhoneShortcuts.setTimer(app, action.seconds, action.label, current)
+                    }
+
+                    is LocalPhoneAction.Alarm -> {
+                        PhoneShortcuts.setAlarm(app, action.hour, action.minute, action.label, current)
+                    }
+
+                    is LocalPhoneAction.Torch -> {
+                        PhoneShortcuts.setTorch(app, action.enabled, current)
+                    }
+
+                    is LocalPhoneAction.Volume -> {
+                        PhoneShortcuts.adjustVolume(app, action.setting, current)
+                    }
+
+                    is LocalPhoneAction.Remember -> {
+                        if (!current()) throw SkydiveRejected("cancelled")
+                        val store = memoryStore ?: throw SkydiveRejected("memory store unavailable")
+                        val saved = store.remember(action.key, action.value) ?: throw SkydiveRejected("invalid memory entry")
+                        "Remembered ${saved.key} = ${saved.value}"
+                    }
+
+                    is LocalPhoneAction.Forget -> {
+                        if (!current()) throw SkydiveRejected("cancelled")
+                        val store = memoryStore ?: throw SkydiveRejected("memory store unavailable")
+                        if (store.forget(action.key)) "Forgot ${action.key}" else "No saved memory for ${action.key}"
+                    }
+                }
+            }
+        }
+        val result =
+            if (changesScreen) {
+                inputs.withLock {
+                    if (!current()) throw SkydiveRejected("cancelled")
+                    inputGenerationFlow.value += 1L
+                    try {
+                        execute()
+                    } finally {
+                        if (isVirtual) {
+                            minVirtualSequence = lastObservedVirtualSequence + 1L
+                            virtualLaunchDeadlineNanos = System.nanoTime() + 1_500_000_000L
+                        }
+                        inputGenerationFlow.value += 1L
+                        inputCompleted.trySend(Unit)
+                    }
+                }
+            } else {
+                execute()
+            }
+        val hudStatus =
+            when (action) {
+                is LocalPhoneAction.Navigate -> "מנווט אל ${action.destination}"
+                is LocalPhoneAction.WhatsApp -> "פותח ווצאפ אל ${action.recipient}"
+                is LocalPhoneAction.Call -> "מתקשר אל ${action.recipient}"
+                is LocalPhoneAction.Timer -> "מכוון טיימר"
+                is LocalPhoneAction.Alarm -> "מכוון שעון מעורר"
+                is LocalPhoneAction.Torch -> if (action.enabled) "מדליק פנס" else "מכבה פנס"
+                is LocalPhoneAction.Volume -> "מעדכן עוצמת שמע"
+                is LocalPhoneAction.Remember -> "שמרתי בזיכרון: ${action.key}"
+                is LocalPhoneAction.Forget -> "מחקתי מהזיכרון: ${action.key}"
+            }
+        withContext(Dispatchers.Main.immediate) {
+            if (!isVirtual && Build.VERSION.SDK_INT >= 26 && overlayProblem == null) {
+                lastActionLabel = hudStatus
+                updateHud(tone = HudTone.ACTING, statusOverride = hudStatus)
+            }
+        }
+        return result
+    }
+
+    private suspend fun resetVisualState() {
+        withContext(Dispatchers.Main.immediate) {
+            hideOverlays()
+            onMicrophoneIssue(null)
+            onPreviewFrame(null)
+        }
+        frameFor = null
+        sentGeneration = -1L
+        lastObservedVirtualSequence = 0L
+        minVirtualSequence = 0L
+        virtualLaunchDeadlineNanos = 0L
+        cursor = null
+        streamProblem = null
+        microphoneIssue = null
+        mediaHealthy = false
+        sampleAt = 0L
+        lastActionLabel = null
+        activeTone = HudTone.LISTENING
+    }
+
+    private suspend fun negotiate(goal: String): SkydiveDisplay {
+        val rtcFactory = listeningFactory ?: factory.screenFactory
+        try {
+            StartupNetwork(app).use { network ->
+                retryUnsentOffer {
+                    val ready = budget.run("Waiting for the network", 6_000L) { network.awaitReady() }
+                    checkScreen()
+                    val candidate = SkydivePeer(rtcFactory)
+                    peer = candidate
+                    try {
+                        val signaling =
+                            SkydiveSignaler { offer, text, size, pinch ->
+                                activeSignaler.answerWhenReady(offer, text, size, pinch) {
+                                    checkScreen()
+                                    network.checkCurrent(ready)
+                                }
+                            }
+                        candidate.connect(signaling, goal, display, route.supportsPinch, budget)
+                    } catch (error: OfferNotSent) {
+                        candidate.close()
+                        throw error
+                    }
+                }
+            }
+        } catch (_: IOException) {
+            throw SkydiveFailure("לא ניתן להגיע ל-Skydive. בדוק את האינטרנט או ה-VPN ונסה שוב.")
+        }
+        checkScreen()
+        if (!peer.connected) throw SkydiveDisconnected()
+        connecting = false
+        if (silent == null && (goal.isBlank() || dynamicForceTts)) {
+            budget.run("מפעיל את המיקרופון", 3_000L) { awaitMicrophone() }
+        }
+        announceListening = goal.isBlank()
+        return display
+    }
+
+    private suspend fun prepareScreen(
+        candidates: List<ScreenRoute>,
+        virtual: Boolean,
+    ) {
+        val problems = mutableListOf<String>()
+        if (!virtual) backgroundSince.filterNotNull().first()
+        for (candidate in candidates) {
+            val problem = candidate.problem()
+            if (problem != null) {
+                problems += "${candidate.name}: $problem"
+                continue
+            }
+            if (!candidate.virtualDisplay) {
+                checkScreen(allowLocked = false)
+                backgroundSince.filterNotNull().first()
+            }
+            var accepted = false
+            try {
+                candidate.prepare()
+                candidate.capture().use { display = it.display }
+                currentCoroutineContext().ensureActive()
+                candidate.report(null)
+                route = candidate
+                accepted = true
+                return
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: CaptureRejected) {
+                if (error.secure) throw SkydiveFailure("האפליקציה הנוכחית חוסמת צילום מסך.")
+                problems += "${candidate.name} סירב לצלם את המסך."
+            } catch (error: Exception) {
+                val detail = error.message?.takeIf { it.isNotBlank() } ?: "צילום המסך נכשל."
+                candidate.report(detail)
+                problems += "${candidate.name}: $detail"
+            } finally {
+                if (!accepted) withContext(NonCancellable) { runCatching { candidate.release() } }
+            }
+        }
+        throw SkydiveFailure("Freefall לא הצליח לקרוא את המסך. ${problems.joinToString(" ")}")
+    }
+
+    private suspend fun awaitMicrophone() {
+        val before = screenLevel.sampleCount
+        withContext(Dispatchers.Main.immediate) { syncMicrophone() }
+        while (!userMuted && screenLevel.sampleCount == before) {
+            microphoneProblem?.let { throw SkydiveFailure(it) }
+            delay(20)
+        }
+        if (!userMuted) {
+            recordingProblem()?.let { throw SkydiveFailure(it) }
+            budget.mark("First microphone buffer received")
+        }
+    }
+
+    private fun recordingProblem(): String? {
+        if (audio.isMicrophoneMute) return "Android has disabled microphone access."
+        if (Build.VERSION.SDK_INT >= 29) {
+            val captures =
+                audio.activeRecordingConfigurations.filter {
+                    it.clientAudioSource == LISTENING_AUDIO_SOURCE
+                }
+            if (captures.isNotEmpty() && captures.all { it.isClientSilenced }) return "Android is silencing Freefall's microphone."
+        }
+        return null
+    }
+
+    override suspend fun stream(): Unit =
+        withContext(Dispatchers.Default) {
+            val video = ScreenVideo(display, !isVirtual && overlayPermissionGranted(app))
+            activeVideo = video
+            val pauses =
+                if (isVirtual) {
+                    null
+                } else {
+                    launch(Dispatchers.Main.immediate) {
+                        backgroundSince.collect { background ->
+                            if (background == null) {
+                                peer.listen(false)
+                                frameFor = null
+                                hideOverlays()
+                            }
+                        }
+                    }
+                }
+            var missedFrame = false
+            var lastPreviewAt = 0L
+            var lastPreviewSequence = Long.MIN_VALUE
+            var lastPreviewCursor: ScreenPoint? = null
+            var previewActive = false
+            try {
+                while (isActive) {
+                    val background =
+                        if (isVirtual) {
+                            virtualSince
+                        } else {
+                            backgroundSince.value ?: backgroundSince.filterNotNull().first()
+                        }
+                    val generation = inputGenerationFlow.first { it % 2L == 0L }
+                    while (inputCompleted.tryReceive().isSuccess) {
+                        // Drain wakeup already consumed by this post-input capture.
+                    }
+                    val started = SystemClock.elapsedRealtime()
+                    checkScreen()
+                    val frame =
+                        try {
+                            route.capture()
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: CaptureRejected) {
+                            if (error.secure) throw SkydiveFailure("This app protects its screen from capture.")
+                            if (missedFrame) throw SkydiveFailure("Portal refused two consecutive screen captures.")
+                            missedFrame = true
+                            frameFor = null
+                            delay(400)
+                            continue
+                        } catch (error: ShizukuUnavailableException) {
+                            val detail = error.message?.takeIf { it.isNotBlank() } ?: ShizukuControlHost.SERVER_STOPPED
+                            route.report(detail)
+                            throw SkydiveFailure(detail)
+                        } catch (error: Exception) {
+                            val detail = error.message?.takeIf { it.isNotBlank() } ?: "Screen capture failed."
+                            route.report(detail)
+                            throw SkydiveFailure("${route.name} stopped providing screen frames.")
+                        }
+                    missedFrame = false
+                    frame.use {
+                        currentCoroutineContext().ensureActive()
+                        checkScreen()
+                        if (it.display != display) throw SkydiveFailure("The display size changed. Start a new Freefall session.")
+                        val currentToken = if (isVirtual) virtualSince else backgroundSince.value
+                        if (currentToken == background && inputGeneration == generation && generation % 2L == 0L) {
+                            val stamp = it.stamp
+                            if (stamp != null) {
+                                lastObservedVirtualSequence = stamp.sequence
+                                if (!stamp.fresh) {
+                                    if (System.nanoTime() - stamp.lastInputNanos > 4_000_000_000L) {
+                                        throw SkydiveFailure("The virtual display did not update after input. Restart the session.")
+                                    }
+                                    return@use
+                                }
+                                if (stamp.sequence < minVirtualSequence && System.nanoTime() < virtualLaunchDeadlineNanos) {
+                                    return@use
+                                }
+                            }
+                            val activeCursor = cursor
+                            video.send(it.bitmap, activeCursor, peer)
+                            sentGeneration = generation
+                            if (isVirtual) {
+                                if (backgroundSince.value == null) {
+                                    val changed =
+                                        !previewActive ||
+                                            stamp == null ||
+                                            stamp.sequence != lastPreviewSequence ||
+                                            activeCursor != lastPreviewCursor
+                                    if (changed && started - lastPreviewAt >= PREVIEW_INTERVAL_MS) {
+                                        lastPreviewAt = started
+                                        lastPreviewSequence = stamp?.sequence ?: Long.MIN_VALUE
+                                        lastPreviewCursor = activeCursor
+                                        previewActive = true
+                                        onPreviewFrame(
+                                            VirtualPreviewFrame(
+                                                video.snapshot(it.bitmap),
+                                                display.screenWidth,
+                                                display.screenHeight,
+                                            ),
+                                        )
+                                    }
+                                } else if (previewActive) {
+                                    previewActive = false
+                                    lastPreviewSequence = Long.MIN_VALUE
+                                    lastPreviewCursor = null
+                                    onPreviewFrame(null)
+                                }
+                            }
+                            updateStream(background, started)
+                        }
+                    }
+                    val period =
+                        when (backend) {
+                            "portal" -> 400L
+                            "accessibility" -> if (Build.VERSION.SDK_INT >= 35) 350L else 1_050L
+                            else -> 100L
+                        }
+                    val remaining = period - (SystemClock.elapsedRealtime() - started)
+                    if (remaining > 0L) {
+                        if (sentGeneration == inputGeneration) {
+                            withTimeoutOrNull(remaining) { inputCompleted.receive() }
+                        } else {
+                            delay(minOf(remaining, 25L))
+                        }
+                    }
+                }
+            } finally {
+                pauses?.cancel()
+                if (previewActive) onPreviewFrame(null)
+                activeVideo = null
+                video.close()
+            }
+        }
+
+    override fun send(event: String) = peer.send(event)
+
+    @Volatile private var sampleAt = 0L
+    private var warnAfter = 0L
+    private var microphoneIssue: String? = null
+
+    @Volatile private var mediaHealthy = false
+
+    private suspend fun updateStream(
+        background: Long,
+        now: Long,
+    ) {
+        val resuming = frameFor != background
+        if (resuming) mediaHealthy = false
+        val previousIssue = microphoneIssue
+        val listening = microphoneProblem == null
+        if (!mediaHealthy) {
+            val currentStats = peer.mediaStats
+            if (currentStats != null &&
+                (currentStats.sentFrames ?: 0L) > 0L &&
+                (
+                    !listening ||
+                        ((currentStats.sentAudioPackets ?: 0L) > 0L && (screenLevel.hasSignal || currentStats.hasAudioSignal == true))
+                )
+            ) {
+                mediaHealthy = true
+            }
+        }
+        if (resuming || now >= sampleAt) {
+            if (!mediaHealthy) {
+                sampleAt = now + 2_000L
+                peer.sampleMedia()
+            } else {
+                sampleAt = now + HEALTHY_SAMPLE_INTERVAL_MS
+            }
+            microphoneIssue = microphoneProblem ?: if (!ttsSpeaking) recordingProblem() else null
+        }
+        val problem = microphoneIssue
+        val changed = resuming || previousIssue != problem
+        if (changed) warnAfter = now + 5_000
+        val stats = peer.mediaStats?.takeIf { now >= warnAfter }
+        val warning = stats?.problem(problem == null, screenLevel.hasSignal)
+        if (!changed && streamProblem == warning) return
+        withContext(Dispatchers.Main.immediate) {
+            val currentToken = if (isVirtual) virtualSince else backgroundSince.value
+            if (currentToken != background) return@withContext
+            frameFor = background
+            streamProblem = warning
+            syncMicrophone()
+            onMuteChanged(microphoneProblem != null)
+            onMicrophoneIssue(if (userMuted) null else problem ?: warning)
+            val shown = if (isVirtual) false else updateHud(listening = problem == null)
+            if (announceListening && (!shown || problem != null) && !isVirtual) {
+                val cue = problem?.let(::hebrewStatusText) ?: "Freefall מקשיב. אפשר לקרוא תשובות באפליקציה או בהתראה."
+                Toast.makeText(app, cue, Toast.LENGTH_LONG).show()
+            }
+            announceListening = false
+        }
+    }
+
+    private fun ensureInkOverlay(): SkydiveInkOverlay? {
+        if (Build.VERSION.SDK_INT < 26 || overlayProblem != null) return null
+        val existing = inkOverlay
+        if (existing != null) return existing
+        return SkydiveInkOverlay(
+            context = app,
+            display = display,
+            detail = ::currentDetail,
+            occupiedBounds = { hudOverlay?.currentBounds() },
+            onOpened = { hudOverlay?.bringToFront() },
+        ).also {
+            it.setMarksVisible(settings.current.showInk)
+            inkOverlay = it
+        }
+    }
+
+    private fun ensureHudOverlay(): FreefallHudOverlay? {
+        if (Build.VERSION.SDK_INT < 26 || overlayProblem != null || !settings.current.floatingPill) return null
+        return hudOverlay ?: FreefallHudOverlay(
+            context = app,
+            actions = hudActions,
+            settings = { settings.current },
+            loadPosition = settings::loadHudPosition,
+            savePosition = settings::saveHudPosition,
+            canSwitchDisplay = supportsBackgroundSwitch,
+        ).also { hudOverlay = it }
+    }
+
+    private fun updateHud(
+        listening: Boolean = microphoneProblem == null,
+        tone: HudTone = if (streamProblem != null || !listening) HudTone.MUTED_OR_WARN else activeTone,
+        statusOverride: String? = null,
+    ): Boolean {
+        if (Build.VERSION.SDK_INT < 26) return false
+        val initialPlacement = hudOverlay == null
+        val hud = ensureHudOverlay() ?: return false
+        val status =
+            statusOverride
+                ?: streamProblem?.let(::hebrewStatusText)
+                ?: serviceLabel
+                ?: if (listening) "מקשיב" else "מיקרופון כבוי"
+        return hud.show(
+            status = status,
+            tone = tone,
+            micActive = listening,
+            level = level.takeIf { listening },
+            hasWarning = streamProblem != null,
+            lastAction = lastActionLabel,
+            detail = if (initialPlacement) currentDetail() else null,
+        )
+    }
+
+    override suspend fun showLabel(text: String?) {
+        withContext(Dispatchers.Main.immediate) {
+            if (overlayProblem != null) return@withContext
+            checkScreen()
+            serviceLabel = text
+            updateHud()
+        }
+    }
+
+    override suspend fun showReply(text: String?) {
+        val clean = text?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        withContext(Dispatchers.Main.immediate) {
+            speakIfEnabled(clean)
+            if (Build.VERSION.SDK_INT >= 26 && overlayProblem == null) {
+                ensureHudOverlay()?.showReplyPeek(clean)
+            }
+        }
+    }
+
+    override suspend fun showStopReason(reason: String) {
+        withContext(Dispatchers.Main.immediate) {
+            val translated = hebrewStatusText(reason)
+            speakIfEnabled(translated)
+            if (backgroundSince.value == null) return@withContext
+            if (Build.VERSION.SDK_INT >= 26 && overlayPermissionGranted(app)) {
+                inkOverlay?.close()
+                inkOverlay = null
+                val hud =
+                    hudOverlay ?: FreefallHudOverlay(
+                        context = app,
+                        actions = hudActions,
+                        settings = { settings.current },
+                        loadPosition = settings::loadHudPosition,
+                        savePosition = settings::saveHudPosition,
+                    ).also { hudOverlay = it }
+                keepBannerOnClose = hud.showStopBanner("Freefall נעצר", translated, isError = true)
+            } else {
+                Toast.makeText(app, translated, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    override suspend fun showInput(visual: InputVisual) {
+        withContext(Dispatchers.Main.immediate) {
+            if (Build.VERSION.SDK_INT < 26 || overlayProblem != null) return@withContext
+            hudOverlay?.stepAsideFor(visual)
+            if (visual is InputVisual.Swipe) {
+                val distPx = hypot((visual.end.x - visual.start.x).toDouble(), (visual.end.y - visual.start.y).toDouble())
+                if (distPx > 24.0 * density) {
+                    inkOverlay?.fadeAndClearMarks()
+                }
+            } else if (visual is InputVisual.Pinch) {
+                inkOverlay?.fadeAndClearMarks()
+            }
+            if (settings.current.tapFeedback) {
+                ensureInkOverlay()?.showInput(visual)
+            }
+            activeTone = HudTone.ACTING
+            lastActionLabel =
+                when (visual) {
+                    is InputVisual.Tap -> {
+                        val verb = if (visual.longPress) "לחיצה ארוכה" else "הקשה"
+                        "$verb (${visual.at.x}, ${visual.at.y})"
+                    }
+
+                    is InputVisual.Swipe -> {
+                        "החלקה (${visual.start.x}, ${visual.start.y}) -> (${visual.end.x}, ${visual.end.y})"
+                    }
+
+                    is InputVisual.Pinch -> {
+                        val verb = if (visual.zoomIn) "הגדלה" else "הקטנה"
+                        val cx = (visual.startA.x + visual.startB.x) / 2
+                        val cy = (visual.startA.y + visual.startB.y) / 2
+                        "$verb ($cx, $cy)"
+                    }
+                }
+            updateHud(
+                tone = HudTone.ACTING,
+                statusOverride =
+                    when (visual) {
+                        is InputVisual.Tap -> if (visual.longPress) "לחיצה ארוכה" else "מקיש"
+                        is InputVisual.Swipe -> "מחליק"
+                        is InputVisual.Pinch -> if (visual.zoomIn) "מגדיל" else "מקטין"
+                    },
+            )
+        }
+    }
+
+    override suspend fun draw(ink: SkydiveInk): String? =
+        withContext(Dispatchers.Main.immediate) {
+            if (ink == SkydiveInk.Clear) {
+                if (Build.VERSION.SDK_INT >= 26) inkOverlay?.apply(ink)
+                return@withContext null
+            }
+            overlayProblem?.let { return@withContext it }
+            if (Build.VERSION.SDK_INT < 26) return@withContext "Freefall drawings require Android 8 or later"
+            checkScreen()
+            val layer = ensureInkOverlay() ?: return@withContext "Android refused the drawing overlay"
+            if (layer.apply(ink)) null else "Android refused the drawing overlay"
+        }
+
+    override fun moveCursor(
+        x: Int,
+        y: Int,
+    ) {
+        cursor = ScreenPoint(x, y)
+    }
+
+    override suspend fun perform(
+        command: PortalCommand,
+        current: () -> Boolean,
+    ): Boolean {
+        checkScreen()
+        if (!peer.connected) throw SkydiveDisconnected()
+        if (command.method == "keyboard/input" || command.method == "keyboard/key") {
+            withContext(Dispatchers.Main.immediate) {
+                if (Build.VERSION.SDK_INT >= 26 && overlayProblem == null) {
+                    activeTone = HudTone.ACTING
+                    lastActionLabel = if (command.method == "keyboard/input") "מקליד" else "לחיצת מקש"
+                    updateHud(tone = HudTone.ACTING, statusOverride = "מקליד")
+                }
+            }
+        }
+        try {
+            return inputs.withLock {
+                checkScreen()
+                if (!current() || connecting) return@withLock false
+                if (!peer.connected) throw SkydiveDisconnected()
+                inputGenerationFlow.value = inputGenerationFlow.value + 1L
+                try {
+                    val canStillDispatch = {
+                        !stopped &&
+                            unavailable() == null &&
+                            (isVirtual || (!keyguard.isKeyguardLocked && power.isInteractive)) &&
+                            current() &&
+                            !connecting &&
+                            peer.connected
+                    }
+                    route.transport.command(command, canRetry = canStillDispatch)
+                } catch (error: ShizukuUnavailableException) {
+                    val detail = error.message?.takeIf { it.isNotBlank() } ?: ShizukuControlHost.SERVER_STOPPED
+                    route.report(detail)
+                    throw SkydiveFailure(detail, inputUncertain = error.inputUncertain)
+                } catch (error: PortalCommandFailure) {
+                    val message = formatScreenControlFailure(route.name, error)
+                    if (error.recoverable) route.report(message)
+                    throw SkydiveFailure(message, inputUncertain = error.dispatched)
+                } catch (error: IOException) {
+                    val raw = error.message?.trim()?.takeIf { it.isNotEmpty() }
+                    val detail =
+                        if (raw != null) {
+                            "${route.name} lost contact during input ($raw). Check the screen before retrying."
+                        } else {
+                            "${route.name} stopped responding during input. Check the screen before retrying."
+                        }
+                    route.report(detail)
+                    throw SkydiveFailure(detail, inputUncertain = true)
+                } finally {
+                    inputGenerationFlow.value = inputGenerationFlow.value + 1L
+                    inputCompleted.trySend(Unit)
+                }
+            }
+        } finally {
+            withContext(Dispatchers.Main.immediate) {
+                activeTone = HudTone.LISTENING
+                if (Build.VERSION.SDK_INT >= 26 && overlayProblem == null) {
+                    updateHud(tone = if (microphoneProblem == null && streamProblem == null) HudTone.LISTENING else HudTone.MUTED_OR_WARN)
+                }
+            }
+        }
+    }
+
+    override suspend fun close() {
+        onPreviewFrame(null)
+        withContext(Dispatchers.Main.immediate) {
+            deactivate()
+            hideOverlays(keepBanner = keepBannerOnClose)
+        }
+        if (::route.isInitialized) {
+            try {
+                route.release()
+            } catch (error: Exception) {
+                Log.w("FreefallSession", "Could not release screen control", error)
+            }
+        }
+        withContext(Dispatchers.IO) {
+            try {
+                if (::peer.isInitialized) peer.close()
+            } finally {
+                listeningFactory?.dispose()
+            }
+        }
+    }
+
+    private companion object {
+        const val PREVIEW_INTERVAL_MS = 140L
+        const val HEALTHY_SAMPLE_INTERVAL_MS = 10_000L
+    }
+}
+
+internal fun formatScreenControlFailure(
+    routeName: String,
+    error: PortalCommandFailure,
+): String {
+    val detail = error.detail.trim().ifBlank { "unknown error" }
+    val isShizuku = routeName == "shizuku" || routeName == "shizuku-virtual"
+    return when {
+        isShizuku && error.dispatched -> {
+            "Screen control could not finish the gesture ($detail). Check the screen, and restart Shizuku if taps keep failing."
+        }
+
+        !isShizuku && error.dispatched -> {
+            "Screen control reported an error ($detail). Check the screen before retrying."
+        }
+
+        !error.recoverable -> {
+            "Screen control refused the command: $detail."
+        }
+
+        isShizuku && error.repaired -> {
+            "Screen control failed ($detail) even after restarting Freefall's Shizuku helper. Open Shizuku and restart it, then try again."
+        }
+
+        isShizuku -> {
+            "Screen control failed ($detail). Try restarting Freefall's Shizuku helper or restarting Shizuku."
+        }
+
+        else -> {
+            "Screen control refused the command ($detail). Check $routeName and try again."
+        }
+    }
+}
+
+private class ScreenVideo(
+    private val display: SkydiveDisplay,
+    private val placeText: Boolean,
+) {
+    private val image = createBitmap(display.width, display.height)
+    private val canvas = Canvas(image)
+    private val destRect = Rect(0, 0, display.width, display.height)
+    private val rgba = ByteBuffer.allocateDirect(image.byteCount)
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val lumaLock = Any()
+    private var lumaBytes = ByteArray(0)
+    private var lumaStride = 0
+    private var lumaValid = false
+    private var cachedDetail: ScreenDetail? = null
+    private var imageUpToDate = false
+
+    fun send(
+        bitmap: Bitmap,
+        pointer: ScreenPoint?,
+        peer: SkydivePeer,
+    ) {
+        val directCopy =
+            pointer == null &&
+                bitmap.width == image.width &&
+                bitmap.height == image.height &&
+                bitmap.config == Bitmap.Config.ARGB_8888 &&
+                bitmap.rowBytes == image.rowBytes
+        rgba.clear()
+        if (directCopy) {
+            imageUpToDate = false
+            bitmap.copyPixelsToBuffer(rgba)
+        } else {
+            canvas.drawBitmap(bitmap, null, destRect, null)
+            pointer?.let {
+                paint.color = Color.BLACK
+                paint.strokeWidth = 4f
+                canvas.drawCircle(it.x.toFloat(), it.y.toFloat(), 7f, paint)
+                paint.color = Color.WHITE
+                paint.strokeWidth = 2f
+                canvas.drawCircle(it.x.toFloat(), it.y.toFloat(), 7f, paint)
+            }
+            imageUpToDate = true
+            image.copyPixelsToBuffer(rgba)
+        }
+        rgba.rewind()
+        val buffer = JavaI420Buffer.allocate(image.width, image.height)
+        val frame = VideoFrame(buffer, 0, System.nanoTime())
+        try {
+            YuvHelper.ABGRToI420(
+                rgba,
+                image.rowBytes,
+                buffer.dataY,
+                buffer.strideY,
+                buffer.dataU,
+                buffer.strideU,
+                buffer.dataV,
+                buffer.strideV,
+                image.width,
+                image.height,
+            )
+            peer.frame(frame)
+            if (placeText) {
+                val dataY = buffer.dataY.duplicate()
+                val size = dataY.remaining()
+                synchronized(lumaLock) {
+                    if (lumaBytes.size != size) lumaBytes = ByteArray(size)
+                    dataY.get(lumaBytes, 0, size)
+                    lumaStride = buffer.strideY
+                    lumaValid = true
+                    cachedDetail = null
+                }
+            }
+        } finally {
+            frame.release()
+        }
+    }
+
+    fun detail(): ScreenDetail? =
+        synchronized(lumaLock) {
+            if (!lumaValid) return null
+            cachedDetail ?: ScreenDetail(display, ByteBuffer.wrap(lumaBytes), lumaStride).also { cachedDetail = it }
+        }
+
+    fun snapshot(source: Bitmap): Bitmap = checkNotNull((if (imageUpToDate) image else source).copy(Bitmap.Config.ARGB_8888, false))
+
+    fun close() = image.recycle()
+}

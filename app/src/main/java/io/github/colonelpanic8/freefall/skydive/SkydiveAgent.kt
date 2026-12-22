@@ -1,0 +1,767 @@
+package io.github.colonelpanic8.freefall.skydive
+
+import io.github.colonelpanic8.freefall.auth.obj
+import io.github.colonelpanic8.freefall.auth.str
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ClosedReceiveChannelException
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import java.util.UUID
+import kotlin.math.abs
+
+enum class SessionPhase {
+    CONNECTING,
+    LISTENING,
+    ACTING,
+    THINKING,
+}
+
+enum class SessionOutcome {
+    COMPLETED,
+    CANCELLED,
+    FAILED,
+    UNKNOWN,
+}
+
+data class PhoneActionStep(
+    val number: Int,
+    val kind: String,
+    val detail: String,
+    val status: String,
+    val durationMs: Long = 0L,
+    val backend: String = "",
+)
+
+data class SessionProgress(
+    val phase: SessionPhase,
+    val statusLine: String,
+    val latestReply: String? = null,
+    val steps: List<PhoneActionStep> = emptyList(),
+    val effects: Int = 0,
+)
+
+data class SessionResult(
+    val outcome: SessionOutcome,
+    val summary: String,
+    val effects: Int,
+    val steps: List<PhoneActionStep>,
+    val latestReply: String? = null,
+)
+
+/**
+ * Runs one live Skydive session: stays open for spoken and typed follow-ups until the user,
+ * the model (`hangup`), or the service ends it. Screen capture runs concurrently with command delivery.
+ */
+class SkydiveAgent(
+    private val session: SkydiveSession,
+    private val nanoTime: () -> Long = System::nanoTime,
+    private val currentTimeMillis: () -> Long = System::currentTimeMillis,
+    private val logger: (String) -> Unit = {},
+) {
+    private val control = Any()
+
+    private data class Correction(
+        val revision: Long,
+        val text: String,
+    )
+
+    private data class DisplaySwitchRequest(
+        val background: Boolean,
+        val task: String,
+        val fromModel: Boolean,
+    )
+
+    private val corrections = Channel<Correction>(Channel.UNLIMITED)
+    private var exchange: Job? = null
+
+    @Volatile private var interrupted = false
+    private var pendingDisplaySwitch: DisplaySwitchRequest? = null
+    private var interruptedRevision = 0L
+    private var execution: Job? = null
+
+    @Volatile var isStopped = false
+        private set
+
+    @Volatile var revision = 0L
+        private set
+
+    private val steps = mutableListOf<PhoneActionStep>()
+    var effects = 0
+        private set
+
+    private val inputSummary get() = if (effects == 1) "1 phone input" else "$effects phone inputs"
+    private val idle get() = session.microphoneProblem?.let { "Watching the screen. $it" } ?: "Listening and watching"
+    private var uncertain = false
+    private var uncertainReason: String? = null
+    private val acknowledged = mutableMapOf<String, JsonObject>()
+    private val pending = mutableSetOf<String>()
+    private var sentRevision = 0L
+    private var checking = false
+    private var unsupported = 0
+    private var serviceLabels = 0
+    private var answers = 0
+    private var drawings = 0
+    private var skippedDrawings = 0
+    private var latestReply: String? = null
+    private var startNanos = 0L
+    private var sessionStartedMillis = 0L
+    private var lastInputWallMillis = 0L
+    private var serverClockOffsetMillis: Long? = null
+    private var lastVisibleSince: Long? = null
+
+    @Volatile private var connected = false
+    private lateinit var commands: SkydiveCommands
+    private lateinit var report: (SessionProgress) -> Unit
+
+    fun sendFollowUp(text: String) {
+        require(text.isNotBlank())
+        synchronized(control) {
+            if (isStopped) return
+            revision++
+            corrections.trySend(Correction(revision, text))
+        }
+    }
+
+    /** The protocol has no voice turn ID. Only a fresh peer can safely accept more commands. */
+    fun interruptCurrentWork() {
+        val old =
+            synchronized(control) {
+                val job = exchange ?: return
+                if (isStopped || interrupted) return
+                interrupted = true
+                interruptedRevision = revision
+                while (corrections.tryReceive().isSuccess) {
+                    // Drop messages belonging to the interrupted conversation.
+                }
+                job
+            }
+        session.interrupt()
+        old.cancel()
+    }
+
+    /** Manually switch between the main screen and private background virtual display mid-session. */
+    fun requestDisplaySwitch(
+        background: Boolean,
+        task: String = "",
+    ) {
+        if (!session.supportsBackgroundSwitch) return
+        if (session.canSwitchDisplay(background) != null) return
+        val old =
+            synchronized(control) {
+                val job = exchange ?: return
+                if (isStopped) return
+                pendingDisplaySwitch = DisplaySwitchRequest(background, task, fromModel = false)
+                job
+            }
+        session.interrupt()
+        old.cancel()
+    }
+
+    fun cancel() {
+        synchronized(control) {
+            isStopped = true
+            execution?.cancel()
+        }
+    }
+
+    suspend fun run(
+        goal: String,
+        onProgress: (SessionProgress) -> Unit,
+    ): SessionResult =
+        supervisorScope {
+            val work =
+                async(start = CoroutineStart.LAZY) {
+                    report = onProgress
+                    startNanos = nanoTime()
+                    progress(SessionPhase.CONNECTING, "Connecting to the phone screen…")
+                    runExchanges(goal)
+                }
+            synchronized(control) {
+                check(execution == null)
+                execution = work
+                if (isStopped) work.cancel()
+            }
+            try {
+                work.await()
+            } catch (_: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                when {
+                    !isStopped -> failure("The Skydive connection timed out.")
+                    connected -> result(SessionOutcome.COMPLETED, "Session ended after $inputSummary.")
+                    else -> result(SessionOutcome.CANCELLED, "Stopped Freefall.")
+                }
+            } catch (_: SkydiveDisconnected) {
+                disconnected()
+            } catch (_: ClosedReceiveChannelException) {
+                disconnected()
+            } catch (error: SkydiveFailure) {
+                val failed = failure(checkNotNull(error.message))
+                if (connected) {
+                    withContext(NonCancellable) {
+                        withTimeoutOrNull(SHUTDOWN_TIMEOUT_MILLIS) { session.showStopReason(failed.summary) }
+                    }
+                }
+                failed
+            } catch (_: Exception) {
+                failure("The Skydive screen connection failed. Check the network and screen control setup.")
+            } finally {
+                corrections.close()
+                withContext(NonCancellable) {
+                    withTimeoutOrNull(SHUTDOWN_TIMEOUT_MILLIS) { work.cancelAndJoin() }
+                    withTimeoutOrNull(SHUTDOWN_TIMEOUT_MILLIS) { session.close() }
+                }
+            }
+        }
+
+    private suspend fun runExchanges(goal: String): SessionResult {
+        var display = session.connect(goal)
+        serverClockOffsetMillis = null
+        while (true) {
+            commands =
+                SkydiveCommands(
+                    display,
+                    supportsPinch = session.supportsPinch,
+                    supportsBackgroundSwitch = session.supportsBackgroundSwitch,
+                )
+            sessionStartedMillis = currentTimeMillis()
+            lastInputWallMillis = 0L
+            connected = true
+            try {
+                return receiveCommands()
+            } catch (cancelled: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                if (!interrupted && pendingDisplaySwitch == null) throw cancelled
+            } finally {
+                synchronized(control) { exchange = null }
+                commands.releaseModifiers()
+                commands.discardDrag()
+            }
+            val switchRequest = synchronized(control) { pendingDisplaySwitch.also { pendingDisplaySwitch = null } }
+            pending.clear()
+            acknowledged.clear()
+            checking = false
+            sentRevision = if (switchRequest != null) revision else interruptedRevision
+            latestReply = null
+            answers = 0
+            unsupported = 0
+            lastVisibleSince = null
+            lastInputWallMillis = 0L
+            display =
+                if (switchRequest != null) {
+                    val label =
+                        if (switchRequest.background) {
+                            "עובר למסך ברקע עם הקראה קולית…"
+                        } else {
+                            "חוזר למסך הראשי…"
+                        }
+                    progress(SessionPhase.CONNECTING, label)
+                    session.switchDisplay(switchRequest.background, switchRequest.task, switchRequest.fromModel)
+                } else {
+                    progress(SessionPhase.CONNECTING, "נעצר. מתחבר מחדש לבקשה הבאה…")
+                    session.reconnect()
+                }
+        }
+    }
+
+    private suspend fun receiveCommands(): SessionResult =
+        coroutineScope {
+            val job = checkNotNull(coroutineContext[Job])
+            synchronized(control) {
+                interrupted = false
+                exchange = job
+            }
+            progress(SessionPhase.LISTENING, idle)
+            val video =
+                launch {
+                    session.stream()
+                    throw SkydiveFailure("Freefall stopped receiving screen frames.")
+                }
+            try {
+                var terminal: SessionResult? = null
+                while (terminal == null) {
+                    currentCoroutineContext().ensureActive()
+                    terminal =
+                        select {
+                            corrections.onReceive { correction ->
+                                steer(correction)
+                                null
+                            }
+                            session.events.onReceive { receive(Json.parseToJsonElement(it).jsonObject) }
+                        }
+                }
+                terminal
+            } finally {
+                video.cancel()
+            }
+        }
+
+    private fun result(
+        outcome: SessionOutcome,
+        summary: String,
+    ) = if (uncertain) {
+        SessionResult(
+            SessionOutcome.UNKNOWN,
+            uncertainReason ?: "Freefall lost the result of a phone input. Check the screen before retrying.",
+            effects,
+            steps.toList(),
+            latestReply,
+        )
+    } else if (outcome == SessionOutcome.COMPLETED && effects == 0 && answers == 0 && serviceLabels == 0 && drawings == 0) {
+        val detail =
+            session.streamProblem?.let { "$it." } ?: if (skippedDrawings > 0) "No drawings could be shown." else "No reply received."
+        SessionResult(outcome, "$summary $detail", effects, steps.toList(), latestReply)
+    } else {
+        SessionResult(outcome, summary, effects, steps.toList(), latestReply)
+    }
+
+    private fun failure(reason: String) =
+        result(
+            SessionOutcome.FAILED,
+            if (effects > 0) "$reason Earlier inputs ($effects) may have changed the phone." else reason,
+        )
+
+    private fun disconnected(event: JsonObject? = null): SessionResult {
+        val reason = event?.code("reason")
+        return when {
+            event == null -> failure("Skydive disconnected.")
+            reason?.endsWith("_error") == true -> failure("Skydive closed the session ($reason).")
+            else -> result(SessionOutcome.COMPLETED, "Skydive closed the session${reason?.let { " ($it)" }.orEmpty()} after $inputSummary.")
+        }
+    }
+
+    private fun JsonObject.code(vararg keys: String): String? {
+        val source = obj("error") ?: this
+        return keys.firstNotNullOfOrNull { key -> source.str(key)?.takeIf { it != "error" && CODE.matches(it) } }
+    }
+
+    private fun progress(
+        phase: SessionPhase,
+        message: String,
+    ) = report(SessionProgress(phase, message, latestReply, steps.toList(), effects))
+
+    private fun send(
+        type: String,
+        fields: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit,
+    ): String {
+        val eventId = "evt_" + UUID.randomUUID().toString().replace("-", "")
+        val event =
+            buildJsonObject {
+                put("event_id", eventId)
+                put("type", type)
+                fields()
+            }.toString()
+        if (event.toByteArray().size > 65536) throw SkydiveFailure("The Skydive message exceeded its 64 KiB protocol limit.")
+        if (!session.send(event)) throw SkydiveDisconnected()
+        return eventId
+    }
+
+    private fun steer(correction: Correction) {
+        if (interrupted || isStopped) return
+        commands.discardDrag()
+        commands.releaseModifiers()
+        pending +=
+            send("input.text.append") {
+                put("text", correction.text)
+                put("source", "typed")
+                put("submission_id", UUID.randomUUID().toString())
+            }
+        sentRevision = correction.revision
+        progress(SessionPhase.THINKING, "Sending your message…")
+    }
+
+    private suspend fun receive(event: JsonObject): SessionResult? {
+        currentCoroutineContext().ensureActive()
+        if (interrupted || isStopped) return null
+        when (event.str("type")) {
+            "input.accepted" -> {
+                if (pending.remove(event.str("client_event_id")) && pending.isEmpty()) {
+                    progress(SessionPhase.THINKING, "Message received")
+                }
+            }
+
+            "computer.safety.started" -> {
+                checking = true
+                progress(SessionPhase.THINKING, "Checking the action…")
+            }
+
+            "computer.safety.finished" -> {
+                if (event.str("outcome") == "blocked") {
+                    val reason = "Freefall stopped. OpenAI blocked an action."
+                    session.showStopReason(reason)
+                    return failure(reason)
+                }
+                checking = false
+            }
+
+            "computer.commands" -> {
+                return batch(event["updates"] as? JsonArray ?: return failure("Skydive sent an invalid command batch."))
+            }
+
+            "annotations.clear" -> {
+                session.draw(commands.clearInk().ink)
+            }
+
+            "computer.label.updated" -> {
+                val text = event.displayText() ?: event.obj("label")?.displayText()
+                if (text != null) serviceLabels++
+                if (session.overlayProblem == null) session.showLabel(text)
+                if (answers == 0 && text != null) {
+                    latestReply = text
+                    session.showReply(text)
+                }
+                spoken(text)
+            }
+
+            "error" -> {
+                val code = event.code("code", "type", "reason")
+                return failure("Skydive reported a session error${code?.let { " ($it)" }.orEmpty()}.")
+            }
+
+            "session.closed" -> {
+                return disconnected(event)
+            }
+        }
+        return null
+    }
+
+    private suspend fun batch(updates: JsonArray): SessionResult? {
+        val results = mutableListOf<JsonObject>()
+        var terminal: SessionResult? = null
+        val precedingInputWall = lastInputWallMillis
+        val previousEffects = effects
+        val fresh = session.frameAfterInput
+        var broken = false
+        for (update in updates) {
+            currentCoroutineContext().ensureActive()
+            val item = update.jsonObject
+            if (item.str("op") != "ready") continue
+            val id = item.str("command_id")?.takeIf(String::isNotBlank) ?: return failure("Skydive sent a command without an ID.")
+            val previous = acknowledged[id]
+            if (previous != null) {
+                results += previous
+                if (previous.str("status") != "succeeded") broken = true
+                continue
+            }
+            val command = item.obj("command") ?: return failure("Skydive sent a command without a body.")
+            val capture = (item["input_video_capture_ntp_ms"] as? JsonPrimitive)?.longOrNull ?: 0L
+            val visibleSince = session.visibleSinceMillis
+            if (lastVisibleSince != visibleSince) {
+                commands.discardDrag()
+                lastVisibleSince = visibleSince
+            }
+            val floorNtp =
+                if (visibleSince == null) {
+                    null
+                } else {
+                    if (capture > 0L && serverClockOffsetMillis == null && effects == 0 && precedingInputWall == 0L) {
+                        val sampleOffset = capture - (currentTimeMillis() + NTP_EPOCH_MILLIS)
+                        if (abs(sampleOffset) > LARGE_CLOCK_SKEW_MILLIS) {
+                            serverClockOffsetMillis = sampleOffset
+                        }
+                    }
+                    val offset = serverClockOffsetMillis ?: 0L
+                    val inputFloor = if (precedingInputWall > 0L) precedingInputWall + NTP_EPOCH_MILLIS + offset else 0L
+                    val visibleFloor =
+                        if (visibleSince > sessionStartedMillis) visibleSince + NTP_EPOCH_MILLIS + offset else 0L
+                    maxOf(inputFloor, visibleFloor)
+                }
+            val stale = floorNtp == null || (capture > 0L && floorNtp > 0L && capture < floorNtp)
+            var output: String? = null
+            var succeeded = false
+            val type = command.str("type").orEmpty()
+            val needsFrame = type in POINTER_COMMANDS || commands.isLocalGesture(command)
+            val ready = !needsFrame || (fresh && previousEffects == effects)
+            val drawing = type.isSkydiveDrawing()
+            val current =
+                if (drawing) {
+                    visibleSince != null || command.displayText() != null || session.overlayProblem == null
+                } else {
+                    !broken && ready && !stale
+                }
+            if (current && !checking && pending.isEmpty() && sentRevision == revision && !interrupted) {
+                try {
+                    val action = commands.parse(command)
+                    succeeded = true
+                    when (action) {
+                        is ScreenCommand.Draw -> {
+                            deliver(action.ink)
+                        }
+
+                        is ScreenCommand.Input -> {
+                            session.moveCursor(commands.x, commands.y)
+                            repeat(action.count) {
+                                if (succeeded) succeeded = perform(action, type)
+                            }
+                        }
+
+                        is ScreenCommand.Wait -> {
+                            progress(SessionPhase.ACTING, "Waiting…")
+                            val correction = withTimeoutOrNull(action.millis) { corrections.receive() }
+                            if (correction != null) {
+                                steer(correction)
+                                succeeded = false
+                            } else {
+                                progress(SessionPhase.LISTENING, idle)
+                            }
+                        }
+
+                        ScreenCommand.Move -> {
+                            session.moveCursor(commands.x, commands.y)
+                        }
+
+                        ScreenCommand.Inspect -> {
+                            output = "Android (${commands.x}, ${commands.y})"
+                        }
+
+                        ScreenCommand.Finished -> {
+                            commands.releaseModifiers()
+                            commands.discardDrag()
+                        }
+
+                        ScreenCommand.Hangup -> {
+                            terminal = result(SessionOutcome.COMPLETED, "Skydive ended the session after $inputSummary.")
+                        }
+
+                        is ScreenCommand.SwitchDisplay -> {
+                            if (!session.supportsBackgroundSwitch) {
+                                throw SkydiveRejected("background display switching is unavailable")
+                            }
+                            session.canSwitchDisplay(action.background)?.let { throw SkydiveRejected(it) }
+                            synchronized(control) {
+                                pendingDisplaySwitch = DisplaySwitchRequest(action.background, action.task, fromModel = true)
+                            }
+                            steps +=
+                                PhoneActionStep(
+                                    number = steps.size + 1,
+                                    kind = if (action.background) "background" else "screen",
+                                    detail = if (action.background) "מעבר למסך ברקע" else "חזרה למסך הראשי",
+                                    status = "ok",
+                                    backend = session.backend,
+                                )
+                        }
+
+                        is ScreenCommand.OpenApp -> {
+                            val rev = sentRevision
+                            val activeExchange = synchronized(control) { exchange }
+                            val before = nanoTime()
+                            val stillCurrent = {
+                                !isStopped &&
+                                    !interrupted &&
+                                    pendingDisplaySwitch == null &&
+                                    (activeExchange?.isActive != false) &&
+                                    rev == revision &&
+                                    session.visibleSinceMillis != null
+                            }
+                            val opened = session.openApp(action.query, stillCurrent)
+                            lastInputWallMillis = currentTimeMillis()
+                            effects++
+                            steps +=
+                                PhoneActionStep(
+                                    number = steps.size + 1,
+                                    kind = "open",
+                                    detail = "פתיחת $opened",
+                                    status = "ok",
+                                    durationMs = (nanoTime() - before) / 1_000_000,
+                                    backend = session.backend,
+                                )
+                        }
+
+                        is ScreenCommand.LocalAction -> {
+                            val rev = sentRevision
+                            val activeExchange = synchronized(control) { exchange }
+                            val before = nanoTime()
+                            val stillCurrent = {
+                                !isStopped &&
+                                    !interrupted &&
+                                    pendingDisplaySwitch == null &&
+                                    (activeExchange?.isActive != false) &&
+                                    rev == revision &&
+                                    session.visibleSinceMillis != null
+                            }
+                            val summary = session.runLocalAction(action.action, stillCurrent)
+                            if (action.action !is LocalPhoneAction.Remember && action.action !is LocalPhoneAction.Forget) {
+                                lastInputWallMillis = currentTimeMillis()
+                                effects++
+                            }
+                            steps +=
+                                PhoneActionStep(
+                                    number = steps.size + 1,
+                                    kind = action.action.kind,
+                                    detail = summary,
+                                    status = "ok",
+                                    durationMs = (nanoTime() - before) / 1_000_000,
+                                    backend = session.backend,
+                                )
+                        }
+                    }
+                } catch (error: SkydiveFailure) {
+                    succeeded = false
+                    val failed = failure(checkNotNull(error.message))
+                    if (connected) session.showStopReason(failed.summary)
+                    terminal = failed
+                } catch (error: IllegalArgumentException) {
+                    succeeded = false
+                    commands.discardDrag()
+                    val kind = type.removePrefix("computer.").takeIf(CODE::matches) ?: "unrecognized"
+                    val skipped = "Skipped $kind" + (error as? SkydiveRejected)?.let { ": ${it.reason}" }.orEmpty()
+                    if (drawing) skippedDrawings++
+                    steps += PhoneActionStep(steps.size + 1, kind, skipped, "unsupported")
+                    if (++unsupported >= UNSUPPORTED_LIMIT) {
+                        terminal = failure("Skydive sent $UNSUPPORTED_LIMIT inputs in a row that this phone cannot perform.")
+                    } else if (!drawing || command.displayText() == null) {
+                        progress(SessionPhase.LISTENING, skipped)
+                    }
+                }
+                if (succeeded) unsupported = 0
+            } else {
+                commands.discardDrag()
+                if (drawing) {
+                    skippedDrawings++
+                } else {
+                    logger(
+                        "Dropped $type stale=$stale ready=$ready fresh=$fresh broken=$broken " +
+                            "checking=$checking pending=${pending.size} rev=$sentRevision/$revision " +
+                            "capture=$capture floor=$floorNtp visibleSince=$visibleSince offset=$serverClockOffsetMillis",
+                    )
+                }
+            }
+            if (!succeeded) broken = true
+            val receipt =
+                buildJsonObject {
+                    put("command_id", id)
+                    put("status", if (succeeded) "succeeded" else "failed")
+                    put("timestamp", (nanoTime() - startNanos) / 1000)
+                    if (succeeded) {
+                        output?.let { put("output", it) }
+                    } else {
+                        put("code", "execution_failed")
+                    }
+                }
+            acknowledged[id] = receipt
+            results += receipt
+            if (terminal != null || pendingDisplaySwitch != null) break
+        }
+        currentCoroutineContext().ensureActive()
+        if (results.isNotEmpty()) {
+            send("computer.command.results") {
+                put("results", JsonArray(results))
+                put("held_modifiers", JsonArray(commands.heldModifiers.map(::JsonPrimitive)))
+            }
+        }
+        if (pendingDisplaySwitch != null && terminal == null) {
+            val activeExchange = synchronized(control) { exchange }
+            session.interrupt()
+            activeExchange?.cancel()
+            currentCoroutineContext().ensureActive()
+        }
+        return terminal
+    }
+
+    private suspend fun deliver(ink: SkydiveInk) {
+        val mark = ink as? SkydiveInk.Mark
+        mark?.label?.let {
+            answers++
+            latestReply = it
+            session.showReply(it)
+            spoken(it)
+        }
+        if (mark != null) {
+            session.overlayProblem?.let {
+                if (mark.label != null) return
+                throw SkydiveRejected(it)
+            }
+        }
+        session.draw(ink)?.let { throw SkydiveRejected(it) }
+        if (mark != null) drawings++
+    }
+
+    private suspend fun perform(
+        action: ScreenCommand.Input,
+        type: String,
+    ): Boolean {
+        currentCoroutineContext().ensureActive()
+        val rev = sentRevision
+        progress(SessionPhase.ACTING, action.detail)
+        val before = nanoTime()
+        var status = "outcome_unknown"
+        try {
+            fun current() = !isStopped && !interrupted && rev == revision && session.visibleSinceMillis != null
+            if (!current()) {
+                status = "not_dispatched"
+                return false
+            }
+            action.visual?.let { session.showInput(it) }
+            currentCoroutineContext().ensureActive()
+            withContext(NonCancellable) {
+                if (!current()) {
+                    status = "not_dispatched"
+                    return@withContext
+                }
+                uncertain = true
+                uncertainReason = null
+                val sent = session.perform(action.command, ::current)
+                uncertain = false
+                if (!sent) {
+                    status = "not_dispatched"
+                    logger("Input $type not dispatched (visibleSince=${session.visibleSinceMillis})")
+                    return@withContext
+                }
+                lastInputWallMillis = currentTimeMillis()
+                effects++
+                status = "ok"
+            }
+            return status == "ok"
+        } catch (error: SkydiveFailure) {
+            uncertain = error.inputUncertain
+            uncertainReason = error.message?.takeIf { error.inputUncertain && it.isNotBlank() }
+            status = if (error.inputUncertain) "outcome_unknown" else "not_dispatched"
+            throw error
+        } finally {
+            steps +=
+                PhoneActionStep(
+                    number = steps.size + 1,
+                    kind = action.kind ?: type.removePrefix("computer."),
+                    detail = action.detail,
+                    status = status,
+                    durationMs = (nanoTime() - before) / 1_000_000,
+                    backend = session.backend,
+                )
+            if (!interrupted && !isStopped) progress(SessionPhase.LISTENING, idle)
+        }
+    }
+
+    private fun spoken(text: String?) {
+        val line = text?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        progress(SessionPhase.LISTENING, if (line.length > SPOKEN_LIMIT) line.take(SPOKEN_LIMIT - 1) + "…" else line)
+    }
+
+    private companion object {
+        const val NTP_EPOCH_MILLIS = 2_208_988_800_000L
+        const val LARGE_CLOCK_SKEW_MILLIS = 30_000L
+        const val UNSUPPORTED_LIMIT = 20
+        const val SPOKEN_LIMIT = 160
+        const val SHUTDOWN_TIMEOUT_MILLIS = 3_000L
+        val POINTER_COMMANDS = setOf("computer.click", "computer.scroll", "computer.drag", "computer.release")
+        val CODE = Regex("[A-Za-z0-9_.:-]{1,64}")
+    }
+}
