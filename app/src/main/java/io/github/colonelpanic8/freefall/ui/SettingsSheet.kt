@@ -527,7 +527,7 @@ internal fun SettingsSheet(
                             Text("הצגה מעל אפליקציות אחרות", style = MaterialTheme.typography.titleMedium)
                             Text(
                                 if (canDrawOverlay) {
-                                    "מאושר — ציורים ובועה צפה פעילים"
+                                    "מאושר: ציורים ובועה צפה פעילים"
                                 } else {
                                     "נדרש להצגת ציורים ובועת השליטה"
                                 },

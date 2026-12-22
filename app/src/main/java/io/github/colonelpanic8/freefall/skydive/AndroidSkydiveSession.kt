@@ -324,7 +324,7 @@ internal class AndroidSkydiveSession(
             return "מעבר למסך ברקע אינו זמין במכשיר זה"
         }
         if (background && !virtualDisplayAvailable()) {
-            return "Shizuku אינו זמין כרגע — לא ניתן לעבור למסך ברקע."
+            return "Shizuku אינו זמין כרגע, לא ניתן לעבור למסך ברקע."
         }
         if (stopped) return "Freefall has stopped."
         unavailable()?.let { return it }
@@ -361,7 +361,7 @@ internal class AndroidSkydiveSession(
         // Validate screen/lock state AND target route availability BEFORE tearing down the active session.
         checkScreen(allowLocked = background)
         if (background && !virtualDisplayAvailable()) {
-            throw SkydiveRejected("Shizuku אינו זמין כרגע — לא ניתן לעבור למסך ברקע.")
+            throw SkydiveRejected("Shizuku אינו זמין כרגע, לא ניתן לעבור למסך ברקע.")
         }
         resetVisualState()
         return withContext(Dispatchers.Default) {

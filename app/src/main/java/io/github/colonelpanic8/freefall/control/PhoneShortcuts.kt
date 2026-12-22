@@ -102,7 +102,7 @@ internal object PhoneShortcuts {
 
             is ContactResolution.Ambiguous -> {
                 throw SkydiveRejected(
-                    "multiple contacts match '$recipient': ${resolution.names.joinToString(", ")} — ask the user which one",
+                    "multiple contacts match '$recipient': ${resolution.names.joinToString(", ")}; ask the user which one",
                 )
             }
 

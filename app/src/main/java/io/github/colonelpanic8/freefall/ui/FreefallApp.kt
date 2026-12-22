@@ -705,9 +705,9 @@ private fun ReadyAndSetupContent(
                 )
                 Text(
                     if (shizukuInstalled) {
-                        "הפעל נגישות מובנית כדי לעבוד מיד — או חבר את Shizuku למסך ברקע."
+                        "הפעל נגישות מובנית כדי לעבוד מיד, או חבר את Shizuku למסך ברקע."
                     } else {
-                        "הפעל נגישות מובנית כדי שצנחן יוכל לראות ולפעול על המסך — בלי אפליקציות חיצוניות."
+                        "הפעל נגישות מובנית כדי שצנחן יוכל לראות ולפעול על המסך, בלי אפליקציות חיצוניות."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.onSurfaceVariant,

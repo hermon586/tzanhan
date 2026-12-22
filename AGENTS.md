@@ -3,7 +3,7 @@
 Standalone Hebrew/RTL Android client for Skydive (`io.github.hermon586.tzanhan`), forked from [Freefall](https://github.com/colonelpanic8/freefall) by Ivan Malison under the MIT License.
 
 ## Structure
-- `app/src/main/java/io/github/colonelpanic8/freefall/` — Kotlin/Compose Android client (`ui/`, `skydive/`, `control/`, `data/`, `auth/`, `assistant/`, `notifications/`, `service/`).
+- `app/src/main/java/io/github/colonelpanic8/freefall/`: Kotlin/Compose Android client (`ui/`, `skydive/`, `control/`, `data/`, `auth/`, `assistant/`, `notifications/`, `service/`).
 - Built-in `FreefallAccessibilityService` (Android 11+, no external apps required) with automatic fallback order `shizuku -> accessibility -> portal`.
 - `build.gradle.kts` wires native Rust `ktrs` (`ktlintCheck`, `ktlintFormat`) and `fastCheck` (`ktlintCheck` + `testDebugUnitTest`).
 

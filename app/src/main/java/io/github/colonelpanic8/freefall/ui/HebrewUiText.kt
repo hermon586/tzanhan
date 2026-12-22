@@ -235,7 +235,7 @@ internal fun hebrewStatusText(raw: String): String =
         }
 
         raw.startsWith("Freefall stopped. OpenAI blocked an action.") -> {
-            "צנחן נעצר — OpenAI חסמה פעולה."
+            "צנחן נעצר: OpenAI חסמה פעולה."
         }
 
         raw.startsWith("Session ended after") -> {

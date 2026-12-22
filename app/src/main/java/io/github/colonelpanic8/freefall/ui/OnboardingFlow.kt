@@ -186,7 +186,7 @@ internal fun OnboardingScreen(
                                 style = MaterialTheme.typography.headlineSmall,
                             )
                             Text(
-                                text = "עוזר AI קולי בעברית שרואה את המסך ופועל בטלפון בשבילך — בכמה צעדים קצרים נסיים להקים הכול.",
+                                text = "עוזר AI קולי בעברית שרואה את המסך ופועל בטלפון בשבילך. בכמה צעדים קצרים נסיים להקים הכול.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.onSurfaceVariant,
                             )
@@ -265,7 +265,7 @@ internal fun OnboardingScreen(
                             Text(
                                 text =
                                     if (Build.VERSION.SDK_INT >= 30) {
-                                        "הפעל את שירות הנגישות המובנה כדי שצנחן יראה את המסך וילחץ/יקליד בשבילך — בלי אפליקציות חיצוניות."
+                                        "הפעל את שירות הנגישות המובנה כדי שצנחן יראה את המסך וילחץ/יקליד בשבילך, בלי אפליקציות חיצוניות."
                                     } else {
                                         "חבר שרת Portal מקומי כדי שצנחן יראה את המסך וילחץ/יקליד בשבילך."
                                     },
@@ -284,7 +284,7 @@ internal fun OnboardingScreen(
                                         Text("הפעל נגישות מובנית", style = MaterialTheme.typography.labelLarge)
                                     }
                                     Text(
-                                        text = "חפש ברשימה את 'שליטה מובנית במסך (צנחן)' והדלק. כשתחזור — נמשיך אוטומטית.",
+                                        text = "חפש ברשימה את 'שליטה מובנית במסך (צנחן)' והדלק. כשתחזור, נמשיך אוטומטית.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.onSurfaceVariant,
                                     )
@@ -394,7 +394,7 @@ internal fun OnboardingScreen(
                                 style = MaterialTheme.typography.headlineSmall,
                             )
                             Text(
-                                text = "אלו תוספות אופציונליות — אפשר להפעיל עכשיו או לדלג ולהפעיל בכל רגע בהגדרות.",
+                                text = "אלו תוספות אופציונליות. אפשר להפעיל עכשיו או לדלג ולהפעיל בכל רגע בהגדרות.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.onSurfaceVariant,
                             )

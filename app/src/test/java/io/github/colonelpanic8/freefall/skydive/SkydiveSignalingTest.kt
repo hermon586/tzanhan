@@ -139,7 +139,7 @@ class SkydiveSignalingTest {
                     ),
                 nowMillis = now,
             )
-        assertTrue(summary.orEmpty().contains("Messages (2m ago): Mom — Dinner at 7?"))
+        assertTrue(summary.orEmpty().contains("Messages (2m ago): Mom - Dinner at 7?"))
         assertFalse(summary.orEmpty().contains("Now Playing"))
 
         val virtualWithNotifications =

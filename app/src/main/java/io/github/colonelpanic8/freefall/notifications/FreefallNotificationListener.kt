@@ -289,7 +289,7 @@ class FreefallNotificationListener : NotificationListenerService() {
                         buildString {
                             if (item.title.isNotBlank()) append(cleanLine(item.title, 60))
                             if (item.text.isNotBlank()) {
-                                if (isNotEmpty()) append(" — ")
+                                if (isNotEmpty()) append(" - ")
                                 append(cleanLine(item.text, MAX_PROMPT_TEXT_CHARS))
                             }
                         }
