@@ -130,7 +130,7 @@ internal class AssistantCard(
         val cardBackground =
             GradientDrawable().apply {
                 setColor(OverlayPalette.SURFACE)
-                cornerRadius = px(24f).toFloat()
+                cornerRadius = px(20f).toFloat()
             }
 
         val card =
@@ -139,7 +139,7 @@ internal class AssistantCard(
                 layoutDirection = View.LAYOUT_DIRECTION_RTL
                 background = cardBackground
                 elevation = px(8f).toFloat()
-                setPadding(px(18f), px(16f), px(18f), px(16f))
+                setPadding(px(14f), px(12f), px(14f), px(12f))
                 isClickable = true
                 layoutParams =
                     FrameLayout
@@ -148,7 +148,7 @@ internal class AssistantCard(
                             ViewGroup.LayoutParams.WRAP_CONTENT,
                             Gravity.BOTTOM,
                         ).apply {
-                            setMargins(px(14f), px(14f), px(14f), px(28f))
+                            setMargins(px(14f), px(10f), px(14f), px(18f))
                         }
             }
 
@@ -158,7 +158,7 @@ internal class AssistantCard(
                 textDirection = View.TEXT_DIRECTION_FIRST_STRONG
                 textAlignment = View.TEXT_ALIGNMENT_TEXT_START
                 setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
                 setTypeface(typeface, Typeface.BOLD)
             }
         val body =
@@ -167,10 +167,10 @@ internal class AssistantCard(
                 textDirection = View.TEXT_DIRECTION_FIRST_STRONG
                 textAlignment = View.TEXT_ALIGNMENT_TEXT_START
                 setTextColor(OverlayPalette.MUTED)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                maxLines = 4
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                maxLines = 3
                 ellipsize = TextUtils.TruncateAt.END
-                setPadding(0, px(6f), 0, px(12f))
+                setPadding(0, px(4f), 0, px(10f))
             }
 
         fun buttonRow() =
@@ -190,13 +190,15 @@ internal class AssistantCard(
                 setTextColor(textColor)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 setTypeface(typeface, Typeface.BOLD)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
                 gravity = Gravity.CENTER
-                minHeight = px(48f)
-                setPadding(px(6f), px(8f), px(6f), px(8f))
+                minHeight = px(40f)
+                setPadding(px(8f), px(6f), px(8f), px(6f))
                 background =
                     GradientDrawable().apply {
                         setColor(fill)
-                        cornerRadius = px(14f).toFloat()
+                        cornerRadius = px(12f).toFloat()
                     }
                 layoutParams =
                     LinearLayout
@@ -205,7 +207,7 @@ internal class AssistantCard(
                             ViewGroup.LayoutParams.WRAP_CONTENT,
                             1f,
                         ).apply {
-                            setMargins(px(3f), px(3f), px(3f), px(3f))
+                            setMargins(px(3f), 0, px(3f), 0)
                         }
                 setOnClickListener { onClick() }
             }
@@ -236,10 +238,6 @@ internal class AssistantCard(
             buttonRow().apply {
                 addView(interrupt)
                 addView(mute)
-            },
-        )
-        card.addView(
-            buttonRow().apply {
                 addView(close)
                 addView(end)
             },
