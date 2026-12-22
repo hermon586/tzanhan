@@ -5,6 +5,8 @@ import io.github.colonelpanic8.freefall.DisplaySelectionLogic
 import io.github.colonelpanic8.freefall.ShizukuPresence
 import io.github.colonelpanic8.freefall.control.AccessibilityTextLogic
 import io.github.colonelpanic8.freefall.skydive.FrameDiff
+import io.github.colonelpanic8.freefall.ui.OnboardingLogic
+import io.github.colonelpanic8.freefall.ui.OnboardingStep
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -163,5 +165,49 @@ class TzanhanRegressionTest {
             }
             """.trimIndent()
         assertNull(UpdateLogic.parseReleaseJson(foreignPayload, currentVersion = "1.0.0"))
+    }
+
+    @Test
+    fun onboardingLogicAdvancesThroughStepsAndSkipsWhenDoneOrSessionActive() {
+        assertTrue(OnboardingLogic.shouldShow(onboardingDone = false, sessionActive = false))
+        assertFalse(OnboardingLogic.shouldShow(onboardingDone = true, sessionActive = false))
+        assertFalse(OnboardingLogic.shouldShow(onboardingDone = false, sessionActive = true))
+
+        assertEquals(
+            OnboardingStep.SIGN_IN,
+            OnboardingLogic.currentStep(
+                signedIn = false,
+                microphoneGranted = false,
+                skippedMicrophone = false,
+                screenControlReady = false,
+            ),
+        )
+        assertEquals(
+            OnboardingStep.PERMISSIONS,
+            OnboardingLogic.currentStep(
+                signedIn = true,
+                microphoneGranted = false,
+                skippedMicrophone = false,
+                screenControlReady = false,
+            ),
+        )
+        assertEquals(
+            OnboardingStep.SCREEN_CONTROL,
+            OnboardingLogic.currentStep(
+                signedIn = true,
+                microphoneGranted = false,
+                skippedMicrophone = true,
+                screenControlReady = false,
+            ),
+        )
+        assertEquals(
+            OnboardingStep.EXTRAS,
+            OnboardingLogic.currentStep(
+                signedIn = true,
+                microphoneGranted = true,
+                skippedMicrophone = false,
+                screenControlReady = true,
+            ),
+        )
     }
 }

@@ -146,6 +146,9 @@ internal fun FreefallApp(
     callGranted: Boolean,
     onRequestContacts: () -> Unit,
     onRequestCall: () -> Unit,
+    onRequestCorePermissions: () -> Unit = {},
+    onRequestShortcutPermissions: () -> Unit = {},
+    onCompleteOnboarding: () -> Unit = {},
     onSwitchDisplayMode: (Boolean) -> Unit,
     onVirtualTap: (Float, Float) -> Unit,
     onVirtualSwipe: (Float, Float, Float, Float) -> Unit,
@@ -168,6 +171,30 @@ internal fun FreefallApp(
     val signedIn = account != null
     val ready = signedIn && screenControl.ready
     val colors = MaterialTheme.colorScheme
+
+    if (OnboardingLogic.shouldShow(settings.onboardingDone, session.active)) {
+        OnboardingScreen(
+            account = account,
+            signInState = signInState,
+            screenControl = screenControl,
+            microphoneGranted = microphoneGranted,
+            canDrawOverlay = canDrawOverlay,
+            defaultAssistant = defaultAssistant,
+            contactsGranted = contactsGranted,
+            callGranted = callGranted,
+            ignoringBatteryOptimizations = ignoringBatteryOptimizations,
+            shizukuSupported = shizukuSupported,
+            onStartSignIn = onStartSignIn,
+            onCancelSignIn = onCancelSignIn,
+            onRequestCorePermissions = onRequestCorePermissions,
+            onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+            onRequestShizuku = onRequestShizuku,
+            onOpenShizuku = onOpenShizuku,
+            onRequestShortcutPermissions = onRequestShortcutPermissions,
+            onComplete = onCompleteOnboarding,
+        )
+        return
+    }
 
     Scaffold(
         containerColor = colors.background,
@@ -943,7 +970,7 @@ private fun ReadyAndSetupContent(
 }
 
 @Composable
-private fun SignInCard(
+internal fun SignInCard(
     signInState: SignInState,
     onStartSignIn: () -> Unit,
     onCancelSignIn: () -> Unit,

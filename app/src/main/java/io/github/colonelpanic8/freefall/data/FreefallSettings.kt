@@ -44,6 +44,7 @@ data class SettingsSnapshot(
     val showInk: Boolean = true,
     val clearOnStop: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val onboardingDone: Boolean = false,
 )
 
 class FreefallSettings(
@@ -197,6 +198,12 @@ class FreefallSettings(
         mutable.value = mutable.value.copy(themeMode = mode)
     }
 
+    fun setOnboardingDone(done: Boolean) {
+        if (mutable.value.onboardingDone == done) return
+        prefs.edit { putBoolean(KEY_ONBOARDING_DONE, done) }
+        mutable.value = mutable.value.copy(onboardingDone = done)
+    }
+
     /** Per-orientation HUD pill anchor stored as UI state, not portable config. */
     fun loadHudPosition(landscape: Boolean): Pair<Boolean, Float>? {
         val prefix = if (landscape) "hud_land_" else "hud_port_"
@@ -261,6 +268,7 @@ class FreefallSettings(
             showInk = prefs.getBoolean(KEY_SHOW_INK, true),
             clearOnStop = prefs.getBoolean(KEY_CLEAR_ON_STOP, true),
             themeMode = theme,
+            onboardingDone = prefs.getBoolean(KEY_ONBOARDING_DONE, false),
         )
     }
 
@@ -301,6 +309,7 @@ class FreefallSettings(
         private const val KEY_SHOW_INK = "show_ink"
         private const val KEY_CLEAR_ON_STOP = "clear_on_stop"
         private const val KEY_THEME = "theme"
+        private const val KEY_ONBOARDING_DONE = "onboarding_done"
         private const val SECRET_PORTAL_TOKEN = "portal.token"
     }
 }

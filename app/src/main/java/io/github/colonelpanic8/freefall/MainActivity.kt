@@ -69,6 +69,11 @@ class MainActivity : ComponentActivity() {
             permissionRevision++
         }
 
+    private val batchPermissions =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            permissionRevision++
+        }
+
     private val dictation =
         registerForActivityResult(DictateSpeech()) { result ->
             dictating = false
@@ -87,8 +92,10 @@ class MainActivity : ComponentActivity() {
         }
         enableEdgeToEdge()
         handleIntent(intent)
-        requestNotificationPermissionIfNeeded()
         val controller = freefall.controller
+        if (controller.settings.current.onboardingDone) {
+            requestNotificationPermissionIfNeeded()
+        }
         controller.checkForUpdatesIfDue()
         setContent {
             val settings by controller.settings.state.collectAsState()
@@ -191,6 +198,20 @@ class MainActivity : ComponentActivity() {
                     callGranted = callGranted,
                     onRequestContacts = { shortcutPermission.launch(Manifest.permission.READ_CONTACTS) },
                     onRequestCall = { shortcutPermission.launch(Manifest.permission.CALL_PHONE) },
+                    onRequestCorePermissions = {
+                        val perms =
+                            buildList {
+                                add(Manifest.permission.RECORD_AUDIO)
+                                if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        batchPermissions.launch(perms.toTypedArray())
+                    },
+                    onRequestShortcutPermissions = {
+                        batchPermissions.launch(
+                            arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE),
+                        )
+                    },
+                    onCompleteOnboarding = { controller.settings.setOnboardingDone(true) },
                     onSwitchDisplayMode = { background ->
                         controller.switchDisplayMode(background)
                         if (!background) returnToSharedApp()
