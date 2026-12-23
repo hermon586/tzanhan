@@ -4,7 +4,10 @@ import io.github.colonelpanic8.freefall.DisplayDecision
 import io.github.colonelpanic8.freefall.DisplaySelectionLogic
 import io.github.colonelpanic8.freefall.ShizukuPresence
 import io.github.colonelpanic8.freefall.control.AccessibilityTextLogic
+import io.github.colonelpanic8.freefall.skydive.CapturedScreen
 import io.github.colonelpanic8.freefall.skydive.FrameDiff
+import io.github.colonelpanic8.freefall.skydive.ScreenRegion
+import io.github.colonelpanic8.freefall.skydive.SkydiveDisplay
 import io.github.colonelpanic8.freefall.ui.OnboardingLogic
 import io.github.colonelpanic8.freefall.ui.OnboardingStep
 import io.github.colonelpanic8.freefall.ui.canUseLockedAssistant
@@ -14,6 +17,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.webrtc.JavaI420Buffer
 import java.nio.ByteBuffer
 
 class TzanhanRegressionTest {
@@ -41,6 +45,48 @@ class TzanhanRegressionTest {
         assertTrue(FrameDiff.sameRgba(c, d, 11))
         d.put(10, 1)
         assertFalse(FrameDiff.sameRgba(c, d, 11))
+    }
+
+    @Test
+    fun approvalIgnoresClockAndBothHudPositionsButRejectsChangesBetweenThem() {
+        val display = SkydiveDisplay(32, 24, 64, 48)
+        val ignored = listOf(ScreenRegion(0, 0, 64, 4), ScreenRegion(0, 8, 20, 16), ScreenRegion(56, 8, 64, 16))
+        for (scale in 1..2) {
+            val stride = 32 / scale + 4
+            val a = ByteBuffer.allocateDirect(stride * 24 / scale)
+            val b = ByteBuffer.allocateDirect(a.capacity())
+            val row = 6 / scale * stride
+            b.put(1, 1)
+            b.put(row + 2, 2)
+            b.put(row + 30 / scale, 3)
+            assertTrue(FrameDiff.sameContent(a, b, display, stride, scale, ignored))
+            b.put(row + 10 / scale, 4)
+            assertFalse(FrameDiff.sameContent(a, b, display, stride, scale, ignored))
+        }
+    }
+
+    @Test
+    fun pillCollapsedBeforeConfirmationStillUsesThePillBoundsFromTheCachedFrame() {
+        val display = SkydiveDisplay(32, 24, 64, 48)
+        val status = ScreenRegion(0, 0, 64, 4)
+
+        fun capture(hud: ScreenRegion): CapturedScreen {
+            val y = ByteBuffer.allocateDirect(32 * 24)
+            val u = ByteBuffer.allocateDirect(16 * 12)
+            val v = ByteBuffer.allocateDirect(16 * 12)
+            return CapturedScreen(JavaI420Buffer.wrap(32, 24, y, 32, u, 16, v, 16, null), hud)
+        }
+        val pill = capture(ScreenRegion(0, 8, 20, 16))
+        val bead = capture(ScreenRegion(0, 8, 4, 16))
+        try {
+            pill.buffer.dataY.put(6 * 32 + 8, 1)
+            assertTrue(pill.matches(bead, display, status))
+            bead.buffer.dataY.put(6 * 32 + 10, 1)
+            assertFalse(pill.matches(bead, display, status))
+        } finally {
+            pill.buffer.release()
+            bead.buffer.release()
+        }
     }
 
     @Test
@@ -118,6 +164,14 @@ class TzanhanRegressionTest {
         // Emoji (surrogate pair) must be deleted as a full code point and preserve mid-text cursor position.
         assertEquals("היי ", AccessibilityTextLogic.backspaceText("היי 🪂"))
         assertEquals("היי !" to 4, AccessibilityTextLogic.backspaceTextWithCursor("היי 🪂!", 6, 6))
+    }
+
+    @Test
+    fun stableReleaseReplacesBetaButNeverOffersAPreviewOrADebugReinstall() {
+        assertTrue(UpdateLogic.isNewerVersion("1.0.0", "1.0.0-beta.1"))
+        assertFalse(UpdateLogic.isNewerVersion("1.0.0", "1.0.0-debug"))
+        assertFalse(UpdateLogic.isNewerVersion("1.1.0-beta.1", "1.0.0"))
+        assertFalse(UpdateLogic.isNewerVersion("1.2.3.4", "1.0.0"))
     }
 
     @Test

@@ -23,12 +23,12 @@ internal class AssistantCueTracker {
     private var started = false
 
     fun next(state: SessionUiState): AssistantCue? {
-        if (state.active && state.assistantMode) {
+        if (state.active && (state.assistantMode || state.fromAssistant)) {
             if (!tracking) {
                 tracking = true
                 started = false
             }
-            if (!started && state.lifecycle == SessionLifecycle.RUNNING) {
+            if (!started && !state.micMuted && (state.earlyListening || state.lifecycle == SessionLifecycle.RUNNING)) {
                 started = true
                 return AssistantCue.START
             }

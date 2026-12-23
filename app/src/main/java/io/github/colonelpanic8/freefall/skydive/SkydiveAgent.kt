@@ -12,6 +12,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ClosedReceiveChannelException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
@@ -128,6 +129,13 @@ class SkydiveAgent(
     private var lastInputWallMillis = 0L
     private var serverClockOffsetMillis: Long? = null
     private var lastVisibleSince: Long? = null
+
+    /** Events read while a confirmation was open, replayed in order before reading new ones. */
+    private val deferred = ArrayDeque<JsonObject>()
+    private var denyDeferred = false
+    private val canceledConfirmations = mutableSetOf<String>()
+    private var autoReconnected = false
+    private var resumeNotice: String? = null
 
     @Volatile private var connected = false
     private lateinit var commands: SkydiveCommands
@@ -246,21 +254,40 @@ class SkydiveAgent(
             sessionStartedMillis = currentTimeMillis()
             lastInputWallMillis = 0L
             connected = true
+            var lost = false
             try {
                 return receiveCommands()
             } catch (cancelled: CancellationException) {
                 currentCoroutineContext().ensureActive()
                 if (!interrupted && pendingDisplaySwitch == null) throw cancelled
+            } catch (closed: ClosedReceiveChannelException) {
+                if (!interrupted && pendingDisplaySwitch == null) throw closed
+            } catch (disconnected: SkydiveDisconnected) {
+                if (!interrupted && pendingDisplaySwitch == null) {
+                    if (!canAutoReconnect()) throw disconnected
+                    lost = true
+                }
             } finally {
                 synchronized(control) { exchange = null }
                 commands.releaseModifiers()
                 commands.discardDrag()
             }
             val switchRequest = synchronized(control) { pendingDisplaySwitch.also { pendingDisplaySwitch = null } }
+            val unconfirmedMessage = pending.isNotEmpty()
             pending.clear()
             acknowledged.clear()
+            deferred.clear()
+            canceledConfirmations.clear()
             checking = false
-            sentRevision = if (switchRequest != null) revision else interruptedRevision
+            // After a lost transport, unsent follow-ups stay queued and nothing already sent is resent.
+            sentRevision =
+                if (switchRequest != null) {
+                    revision
+                } else if (lost) {
+                    sentRevision
+                } else {
+                    interruptedRevision
+                }
             latestReply = null
             answers = 0
             unsupported = 0
@@ -276,6 +303,18 @@ class SkydiveAgent(
                         }
                     progress(SessionPhase.CONNECTING, label)
                     session.switchDisplay(switchRequest.background, switchRequest.task, switchRequest.fromModel)
+                } else if (lost) {
+                    autoReconnected = true
+                    session.interrupt()
+                    progress(SessionPhase.CONNECTING, "החיבור ל-Skydive נותק. מתחבר מחדש…")
+                    session.reconnect().also {
+                        resumeNotice =
+                            if (unconfirmedMessage) {
+                                "התחברתי מחדש. ייתכן שההודעה האחרונה שלך לא התקבלה. בדוק מה בוצע לפני שתמשיך."
+                            } else {
+                                "התחברתי מחדש בשיחה חדשה. הבקשה הקודמת לא נשלחה שוב, אמור לי איך להמשיך."
+                            }
+                    }
                 } else {
                     progress(SessionPhase.CONNECTING, "נעצר. מתחבר מחדש לבקשה הבאה…")
                     session.reconnect()
@@ -290,7 +329,8 @@ class SkydiveAgent(
                 interrupted = false
                 exchange = job
             }
-            progress(SessionPhase.LISTENING, idle)
+            progress(SessionPhase.LISTENING, resumeNotice ?: idle)
+            resumeNotice = null
             val video =
                 launch {
                     session.stream()
@@ -300,13 +340,19 @@ class SkydiveAgent(
                 var terminal: SessionResult? = null
                 while (terminal == null) {
                     currentCoroutineContext().ensureActive()
+                    val next = deferred.removeFirstOrNull()
                     terminal =
-                        select {
-                            corrections.onReceive { correction ->
-                                steer(correction)
-                                null
+                        if (next != null) {
+                            receive(next, denyDeferred)
+                        } else {
+                            denyDeferred = false
+                            select {
+                                corrections.onReceive { correction ->
+                                    steer(correction)
+                                    null
+                                }
+                                session.events.onReceive { receive(Json.parseToJsonElement(it).jsonObject) }
                             }
-                            session.events.onReceive { receive(Json.parseToJsonElement(it).jsonObject) }
                         }
                 }
                 terminal
@@ -333,6 +379,9 @@ class SkydiveAgent(
     } else {
         SessionResult(outcome, summary, effects, steps.toList(), latestReply)
     }
+
+    /** Real transports retry once, and never after an input whose outcome is unknown. */
+    private fun canAutoReconnect() = session.autoReconnect && !autoReconnected && !isStopped && !uncertain
 
     private fun failure(reason: String) =
         result(
@@ -362,7 +411,7 @@ class SkydiveAgent(
     private fun send(
         type: String,
         fields: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit,
-    ): String {
+    ) {
         val eventId = "evt_" + UUID.randomUUID().toString().replace("-", "")
         val event =
             buildJsonObject {
@@ -373,25 +422,28 @@ class SkydiveAgent(
         if (event.length > 16_384 && event.toByteArray().size > 65536) {
             throw SkydiveFailure("The Skydive message exceeded its 64 KiB protocol limit.")
         }
+        if (type == "input.text.append") pending += eventId
         if (!session.send(event)) throw SkydiveDisconnected()
-        return eventId
     }
 
     private fun steer(correction: Correction) {
         if (interrupted || isStopped) return
         commands.discardDrag()
         commands.releaseModifiers()
-        pending +=
-            send("input.text.append") {
-                put("text", correction.text)
-                put("source", "typed")
-                put("submission_id", UUID.randomUUID().toString())
-            }
+        // Once dequeued, even a failed send must not block the next conversation or be replayed.
         sentRevision = correction.revision
+        send("input.text.append") {
+            put("text", correction.text)
+            put("source", "typed")
+            put("submission_id", UUID.randomUUID().toString())
+        }
         progress(SessionPhase.THINKING, "Sending your message…")
     }
 
-    private suspend fun receive(event: JsonObject): SessionResult? {
+    private suspend fun receive(
+        event: JsonObject,
+        denyInput: Boolean = false,
+    ): SessionResult? {
         currentCoroutineContext().ensureActive()
         if (interrupted || isStopped) return null
         when (event.str("type")) {
@@ -416,7 +468,8 @@ class SkydiveAgent(
             }
 
             "computer.commands" -> {
-                return batch(event["updates"] as? JsonArray ?: return failure("Skydive sent an invalid command batch."))
+                val updates = event["updates"] as? JsonArray ?: return failure("Skydive sent an invalid command batch.")
+                return batch(updates, denyInput)
             }
 
             "annotations.clear" -> {
@@ -434,6 +487,10 @@ class SkydiveAgent(
                 spoken(text)
             }
 
+            CONFIRM_CANCEL -> {
+                event.confirmCancelTarget()?.let { canceledConfirmations += it }
+            }
+
             "error" -> {
                 val code = event.code("code", "type", "reason")
                 return failure("Skydive reported a session error${code?.let { " ($it)" }.orEmpty()}.")
@@ -446,14 +503,25 @@ class SkydiveAgent(
         return null
     }
 
-    private suspend fun batch(updates: JsonArray): SessionResult? {
+    private suspend fun batch(
+        updates: JsonArray,
+        denyInput: Boolean,
+    ): SessionResult? {
         val results = mutableListOf<JsonObject>()
         var terminal: SessionResult? = null
         val precedingInputWall = lastInputWallMillis
         val previousEffects = effects
         val fresh = session.frameAfterInput
         var broken = false
-        for (update in updates) {
+        var denied = denyInput
+        var approvedVisibility: Long? = null
+        var originalVisibility: Long? = null
+        val cancels =
+            updates.mapIndexedNotNull { index, update ->
+                val command = (update as? JsonObject)?.takeIf { it.str("op") == "ready" }?.obj("command")
+                if (command != null && command.str("type") == CONFIRM_CANCEL) index to command.confirmCancelTarget() else null
+            }
+        for ((index, update) in updates.withIndex()) {
             currentCoroutineContext().ensureActive()
             val item = update.jsonObject
             if (item.str("op") != "ready") continue
@@ -483,8 +551,9 @@ class SkydiveAgent(
                     }
                     val offset = serverClockOffsetMillis ?: 0L
                     val inputFloor = if (precedingInputWall > 0L) precedingInputWall + NTP_EPOCH_MILLIS + offset else 0L
-                    val visibleFloor =
-                        if (visibleSince > sessionStartedMillis) visibleSince + NTP_EPOCH_MILLIS + offset else 0L
+                    // Only this approved batch may reuse the pre-dialog timestamp, on the verified screen.
+                    val since = originalVisibility?.takeIf { visibleSince == approvedVisibility } ?: visibleSince
+                    val visibleFloor = if (since > sessionStartedMillis) since + NTP_EPOCH_MILLIS + offset else 0L
                     maxOf(inputFloor, visibleFloor)
                 }
             val stale = floorNtp == null || (capture > 0L && floorNtp > 0L && capture < floorNtp)
@@ -495,12 +564,16 @@ class SkydiveAgent(
             val ready = !needsFrame || (fresh && previousEffects == effects)
             val drawing = type.isSkydiveDrawing()
             val current =
-                if (drawing) {
+                if (denied) {
+                    type in AFTER_DENIAL
+                } else if (drawing) {
                     visibleSince != null || command.displayText() != null || session.overlayProblem == null
                 } else {
                     !broken && ready && !stale
                 }
-            if (current && !checking && pending.isEmpty() && sentRevision == revision && !interrupted) {
+            if (type == CONFIRM_CANCEL ||
+                (current && !checking && pending.isEmpty() && sentRevision == revision && !interrupted)
+            ) {
                 try {
                     val action = commands.parse(command)
                     succeeded = true
@@ -544,11 +617,29 @@ class SkydiveAgent(
                             terminal = result(SessionOutcome.COMPLETED, "Skydive ended the session after $inputSummary.")
                         }
 
+                        is ScreenCommand.Confirm -> {
+                            val canceled = cancels.any { (at, target) -> if (target == null) at > index else target == id }
+                            succeeded = !canceled && confirmAction(id, action.request)
+                            if (succeeded) {
+                                originalVisibility = visibleSince
+                                approvedVisibility = session.visibleSinceMillis
+                            }
+                        }
+
+                        is ScreenCommand.ConfirmCancel -> {
+                            action.target?.takeIf { it !in acknowledged }?.let { canceledConfirmations += it }
+                        }
+
                         is ScreenCommand.SwitchDisplay -> {
                             if (!session.supportsBackgroundSwitch) {
                                 throw SkydiveRejected("background display switching is unavailable")
                             }
                             session.canSwitchDisplay(action.background)?.let { throw SkydiveRejected(it) }
+                            // Sharing the main screen again is the user's call, not the model's.
+                            if (!action.background && !confirmAction(id, returnToMainScreen(action.task))) {
+                                denied = true
+                                throw SkydiveRejected("החזרה למסך הראשי לא אושרה")
+                            }
                             synchronized(control) {
                                 pendingDisplaySwitch = DisplaySwitchRequest(action.background, action.task, fromModel = true)
                             }
@@ -617,6 +708,7 @@ class SkydiveAgent(
                         }
                     }
                 } catch (error: SkydiveFailure) {
+                    if (error is SkydiveDisconnected && canAutoReconnect()) throw error
                     succeeded = false
                     val failed = failure(checkNotNull(error.message))
                     if (connected) session.showStopReason(failed.summary)
@@ -648,6 +740,7 @@ class SkydiveAgent(
                 }
             }
             if (!succeeded) broken = true
+            if (type == CONFIRM && !succeeded) denied = true
             val receipt =
                 buildJsonObject {
                     put("command_id", id)
@@ -664,6 +757,8 @@ class SkydiveAgent(
             if (terminal != null || pendingDisplaySwitch != null) break
         }
         currentCoroutineContext().ensureActive()
+        // A close or safety block already read takes precedence over sending receipts on a dying channel.
+        deferred.lastOrNull()?.takeIf { it.endsSession() }?.let { return receive(it) }
         if (results.isNotEmpty()) {
             send("computer.command.results") {
                 put("results", JsonArray(results))
@@ -678,6 +773,117 @@ class SkydiveAgent(
         }
         return terminal
     }
+
+    /**
+     * Waits for the user's answer while still reading the session, so a matching cancel, a follow-up,
+     * a safety block, or a closed session ends the prompt. Read events are replayed afterwards.
+     */
+    private suspend fun confirmAction(
+        commandId: String,
+        request: ActionConfirmation,
+    ): Boolean {
+        if (canceledConfirmations.remove(commandId)) return false
+        commands.releaseModifiers()
+        commands.discardDrag()
+        progress(SessionPhase.THINKING, "ממתין לאישור שלך")
+        var correction: Correction? = null
+        val approved =
+            coroutineScope {
+                val answer =
+                    async {
+                        try {
+                            withTimeoutOrNull(CONFIRM_TIMEOUT_MILLIS) { session.confirm(request) } == true
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            false // A prompt that cannot be shown is a denial.
+                        }
+                    }
+                try {
+                    var decision: Boolean? = null
+                    while (decision == null) {
+                        decision =
+                            select<Boolean?> {
+                                answer.onAwait { it }
+                                corrections.onReceive {
+                                    correction = it
+                                    false
+                                }
+                                session.events.onReceive { raw ->
+                                    val event = Json.parseToJsonElement(raw).jsonObject
+                                    deferred.addLast(event)
+                                    if (endsConfirmation(event, commandId)) false else null
+                                }
+                            }
+                    }
+                    checkNotNull(decision)
+                } finally {
+                    answer.cancel()
+                }
+            }
+        // Pipelined inputs sent before the decision cannot be a reaction to a refusal.
+        if (!approved || checking) denyDeferred = true
+        correction?.let(::steer)
+        if (!approved && correction == null) progress(SessionPhase.LISTENING, "הפעולה לא אושרה")
+        return approved && !checking
+    }
+
+    private fun JsonObject.endsSession(): Boolean =
+        when (str("type")) {
+            "session.closed", "error" -> true
+            "computer.safety.finished" -> str("outcome") == "blocked"
+            else -> false
+        }
+
+    private fun endsConfirmation(
+        event: JsonObject,
+        commandId: String,
+    ): Boolean =
+        when (event.str("type")) {
+            "computer.safety.started", "computer.safety.finished" -> {
+                checking = event.str("type") == "computer.safety.started"
+                event.endsSession()
+            }
+
+            CONFIRM_CANCEL -> {
+                cancels(event, commandId)
+            }
+
+            "computer.commands" -> {
+                (event["updates"] as? JsonArray).orEmpty().any { update ->
+                    val command = (update as? JsonObject)?.takeIf { it.str("op") == "ready" }?.obj("command")
+                    command != null && command.str("type") == CONFIRM_CANCEL && cancels(command, commandId)
+                }
+            }
+
+            else -> {
+                event.endsSession()
+            }
+        }
+
+    /** Untargeted cancels hit the open prompt; other targets are remembered for later prompts. */
+    private fun cancels(
+        command: JsonObject,
+        commandId: String,
+    ): Boolean {
+        val target = command.confirmCancelTarget() ?: return true
+        if (target == commandId) return true
+        canceledConfirmations += target
+        return false
+    }
+
+    private fun returnToMainScreen(task: String) =
+        ActionConfirmation(
+            title = "לחזור למסך הראשי?",
+            returnsToMainScreen = true,
+            detail =
+                "Skydive ביקש לעבור מהמסך הפרטי ברקע למסך הראשי. באישור הוא יראה וישלוט במסך הראשי שלך." +
+                    task
+                        .trim()
+                        .takeIf(String::isNotEmpty)
+                        ?.let { "\nהמשימה: $it" }
+                        .orEmpty(),
+        )
 
     private suspend fun deliver(ink: SkydiveInk) {
         val mark = ink as? SkydiveInk.Mark
@@ -706,6 +912,7 @@ class SkydiveAgent(
         progress(SessionPhase.ACTING, action.detail)
         val before = nanoTime()
         var status = "outcome_unknown"
+        var gestureInterrupted = false
         try {
             fun current() = !isStopped && !interrupted && rev == revision && session.visibleSinceMillis != null
             if (!current()) {
@@ -721,8 +928,21 @@ class SkydiveAgent(
                 }
                 uncertain = true
                 uncertainReason = null
-                val sent = session.perform(action.command, ::current)
+                val sent =
+                    try {
+                        session.perform(action.command, ::current)
+                    } catch (_: GestureInterrupted) {
+                        gestureInterrupted = true
+                        false
+                    }
                 uncertain = false
+                if (gestureInterrupted) {
+                    // The cancelled gesture may have partly landed. Later input needs a frame from after it.
+                    lastInputWallMillis = currentTimeMillis()
+                    effects++
+                    status = "interrupted"
+                    return@withContext
+                }
                 if (!sent) {
                     status = "not_dispatched"
                     logger("Input $type not dispatched (visibleSince=${session.visibleSinceMillis})")
@@ -731,6 +951,14 @@ class SkydiveAgent(
                 lastInputWallMillis = currentTimeMillis()
                 effects++
                 status = "ok"
+            }
+            if (gestureInterrupted) {
+                commands.discardDrag()
+                commands.releaseModifiers()
+                progress(SessionPhase.ACTING, "המחווה נקטעה. ממתין למסך עדכני…")
+                delay(GESTURE_INTERRUPT_PAUSE_MILLIS)
+                session.requireFreshFrame()
+                lastInputWallMillis = currentTimeMillis()
             }
             return status == "ok"
         } catch (error: SkydiveFailure) {
@@ -763,6 +991,9 @@ class SkydiveAgent(
         const val UNSUPPORTED_LIMIT = 20
         const val SPOKEN_LIMIT = 160
         const val SHUTDOWN_TIMEOUT_MILLIS = 3_000L
+        const val CONFIRM_TIMEOUT_MILLIS = 60_000L
+        const val GESTURE_INTERRUPT_PAUSE_MILLIS = 500L
+        val AFTER_DENIAL = setOf(CONFIRM_CANCEL, "computer.stop", "computer.hangup")
         val POINTER_COMMANDS = setOf("computer.click", "computer.scroll", "computer.drag", "computer.release")
         val CODE = Regex("[A-Za-z0-9_.:-]{1,64}")
         val WHITESPACE = Regex("\\s+")

@@ -53,7 +53,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -71,7 +73,11 @@ import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import io.github.colonelpanic8.freefall.BuildConfig
+import io.github.colonelpanic8.freefall.FreefallApplication
 import io.github.colonelpanic8.freefall.auth.ChatGptAccount
+import io.github.colonelpanic8.freefall.auth.SkydiveUsageClient
+import io.github.colonelpanic8.freefall.auth.SkydiveUsageResult
+import io.github.colonelpanic8.freefall.auth.SubscriptionAccess
 import io.github.colonelpanic8.freefall.control.ScreenControlStatus
 import io.github.colonelpanic8.freefall.control.ScreenRouteStatus
 import io.github.colonelpanic8.freefall.control.ShizukuControlHost
@@ -161,6 +167,7 @@ internal fun SettingsSheet(
     microphoneGranted: Boolean,
     defaultAssistant: Boolean,
     onTtsModeChange: (TtsMode) -> Unit,
+    onVolumeInterruptChange: (Boolean) -> Unit,
     onAssistantRetriggerInterruptChange: (Boolean) -> Unit,
     onCustomInstructionsChange: (String) -> Unit,
     onRememberMemory: (String, String) -> Unit,
@@ -219,6 +226,7 @@ internal fun SettingsSheet(
                 onDone = onDismiss,
                 onAssistantHandsFreeChange = onAssistantHandsFreeChange,
                 onTtsModeChange = onTtsModeChange,
+                onVolumeInterruptChange = onVolumeInterruptChange,
                 onAssistantRetriggerInterruptChange = onAssistantRetriggerInterruptChange,
             )
             return@ModalBottomSheet
@@ -628,27 +636,31 @@ internal fun SettingsSheet(
             if (account != null) {
                 SectionLabel("חשבון")
                 SurfaceGroup {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(account.description, style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "מנוי ChatGPT · חיבור Skydive WebRTC",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = onSignOut,
-                            border = LocalFreefallColors.current.border,
-                            shape = MaterialTheme.shapes.small,
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text("התנתק")
+                            Column(Modifier.weight(1f)) {
+                                Text(account.description, style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    "מנוי ChatGPT · חיבור Skydive WebRTC",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onSignOut,
+                                border = LocalFreefallColors.current.border,
+                                shape = MaterialTheme.shapes.small,
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            ) {
+                                Text("התנתק")
+                            }
                         }
+                        Hairline()
+                        AccountUsage(account)
                     }
                 }
             }
@@ -1213,6 +1225,7 @@ private fun VoiceAssistantSettingsPage(
     onDone: () -> Unit,
     onAssistantHandsFreeChange: (Boolean) -> Unit,
     onTtsModeChange: (TtsMode) -> Unit,
+    onVolumeInterruptChange: (Boolean) -> Unit,
     onAssistantRetriggerInterruptChange: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
@@ -1478,22 +1491,72 @@ private fun VoiceAssistantSettingsPage(
             }
         }
 
-        // 3. Interrupting (relevant only when Tzanhan is the default assistant)
-        AnimatedVisibility(visible = defaultAssistant) {
+        if (Build.VERSION.SDK_INT >= 30 || defaultAssistant) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 SectionLabel("עצירה באמצע")
                 SurfaceGroup {
-                    SettingSwitchRow(
-                        title = "מחוות העוזר קוטעת פעולה",
-                        subtitle =
-                            "לחיצה נוספת על מחוות העוזר עוצרת דיבור ופעולות ממתינות ומתחילה בקשה חדשה.",
-                        checked = settings.assistantRetriggerInterrupt,
-                        onCheckedChange = onAssistantRetriggerInterruptChange,
-                    )
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        SettingSwitchRow(
+                            title = "לחיצה כפולה על הנמכת עוצמה",
+                            subtitle = "עוצרת את המשימה כשהנגישות המובנית פעילה. עוצמת השמע תרד כרגיל.",
+                            checked = settings.volumeInterrupt,
+                            onCheckedChange = onVolumeInterruptChange,
+                        )
+                    }
+                    if (defaultAssistant) {
+                        SettingSwitchRow(
+                            title = "מחוות העוזר קוטעת פעולה",
+                            subtitle =
+                                "לחיצה נוספת על מחוות העוזר עוצרת דיבור ופעולות ממתינות ומתחילה בקשה חדשה.",
+                            checked = settings.assistantRetriggerInterrupt,
+                            onCheckedChange = onAssistantRetriggerInterruptChange,
+                        )
+                    }
                 }
             }
         }
         Spacer(Modifier.height(8.dp))
+    }
+}
+
+/** Checked once each time the account section opens; nothing outlives the section or the signed-in account. */
+@Composable
+private fun AccountUsage(account: ChatGptAccount) {
+    val app = LocalContext.current.applicationContext as? FreefallApplication ?: return
+    val client = remember(app) { SkydiveUsageClient(SubscriptionAccess(app.accountStore)) }
+    var refreshes by remember(account) { mutableIntStateOf(0) }
+    var result by remember(account) { mutableStateOf<SkydiveUsageResult?>(null) }
+    LaunchedEffect(account, refreshes) {
+        result = null
+        result = client.fetch()
+    }
+    val now = remember(result) { System.currentTimeMillis() }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text("שימוש ב-Skydive", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        TextButton(onClick = { refreshes++ }, enabled = result != null) { Text("רענן") }
+    }
+    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
+    when (val current = result) {
+        null -> {
+            Text("בודק את השימוש…", style = MaterialTheme.typography.bodySmall, color = secondary)
+        }
+
+        is SkydiveUsageResult.Failed -> {
+            Text(usageFailureHebrew(current.failure), style = MaterialTheme.typography.bodySmall, color = secondary)
+        }
+
+        is SkydiveUsageResult.Reported -> {
+            current.usage.windows.forEach { window ->
+                Text(usageWindowHebrew(window, now), style = MaterialTheme.typography.bodyMedium)
+            }
+            usageWarningHebrew(current.usage)?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+        }
     }
 }
 

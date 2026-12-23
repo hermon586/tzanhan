@@ -30,6 +30,16 @@ internal class OfferNotSent(
     cause: Throwable? = null,
 ) : IOException("The network changed before signaling.", cause)
 
+/** States only what the status code shows; the response body may identify the account and is never shown. */
+internal fun signalingFailure(code: Int): String =
+    when (code) {
+        401 -> "Skydive לא קיבל את ההתחברות (HTTP 401). התחבר מחדש לחשבון ChatGPT."
+        403 -> "Skydive סירב לגישה (HTTP 403). ייתכן שלחשבון ChatGPT הזה אין גישה ל-Skydive."
+        429 -> "Skydive מגביל כרגע בקשות (HTTP 429). ייתכן שהגעת למגבלת השימוש. בדוק בהגדרות תחת חשבון ונסה שוב מאוחר יותר."
+        in 500..599 -> "שירות Skydive אינו זמין כרגע (HTTP $code). נסה שוב מאוחר יותר."
+        else -> "Skydive דחה את בקשת הסשן (HTTP $code)."
+    }
+
 /** Subscription-only SkydiveEvents/1 WebRTC signaling endpoint (`POST /realtime/sd`). */
 class SkydiveSignaling(
     private val access: SubscriptionAccess,
@@ -99,27 +109,18 @@ class SkydiveSignaling(
             beforeSend()
             try {
                 client.newCall(request).awaitResponse { response ->
-                    if (!response.isSuccessful) {
-                        val reason =
-                            when (response.code) {
-                                401 -> "Sign in to ChatGPT again."
-                                403 -> "This ChatGPT account may not have Skydive access."
-                                429 -> "The account has reached a Skydive usage limit."
-                                else -> "The experimental service rejected the screen session."
-                            }
-                        throw SkydiveFailure("Skydive HTTP ${response.code}. $reason")
-                    }
+                    if (!response.isSuccessful) throw SkydiveFailure(signalingFailure(response.code))
+                    val text = response.body.string()
                     val answer =
-                        Json
-                            .parseToJsonElement(response.body.string())
-                            .jsonObject
+                        runCatching { Json.parseToJsonElement(text).jsonObject }
+                            .getOrElse { throw SkydiveFailure("Skydive החזיר תשובה שצנחן לא הצליח לקרוא. נסה שוב.") }
                             .obj("transport")
                             ?.str("sdp")
-                    answer?.takeIf { it.isNotBlank() } ?: throw SkydiveFailure("Skydive returned no WebRTC answer.")
+                    answer?.takeIf { it.isNotBlank() } ?: throw SkydiveFailure("Skydive לא החזיר תשובת WebRTC. נסה שוב.")
                 }
             } catch (error: IOException) {
                 if (!submitted.get()) throw OfferNotSent(error)
-                throw SkydiveFailure("The connection dropped while starting Skydive. Try again.")
+                throw SkydiveFailure("החיבור נותק בזמן הפעלת Skydive. נסה שוב.")
             }
         }
 

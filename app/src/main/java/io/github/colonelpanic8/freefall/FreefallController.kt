@@ -51,6 +51,7 @@ import io.github.colonelpanic8.freefall.skydive.SkydiveFailure
 import io.github.colonelpanic8.freefall.skydive.SkydiveSignaling
 import io.github.colonelpanic8.freefall.skydive.StartupBudget
 import io.github.colonelpanic8.freefall.skydive.VirtualPreviewFrame
+import io.github.colonelpanic8.freefall.skydive.overlay.ConfirmationPrompt
 import io.github.colonelpanic8.freefall.skydive.overlay.overlayPermissionGranted
 import io.github.colonelpanic8.freefall.ui.hebrewStatusText
 import kotlinx.coroutines.CancellationException
@@ -78,6 +79,7 @@ internal data class SessionProfile(
     val forceLiveMic: Boolean,
     val forceTts: Boolean,
     val headset: HeadsetRequest? = null,
+    val fromAssistant: Boolean = false,
 )
 
 internal sealed interface DisplayDecision {
@@ -193,6 +195,8 @@ data class SessionUiState(
     val lifecycle: SessionLifecycle = SessionLifecycle.IDLE,
     val virtualDisplay: Boolean = false,
     val assistantMode: Boolean = false,
+    val fromAssistant: Boolean = false,
+    val earlyListening: Boolean = false,
     val phase: SessionPhase = SessionPhase.CONNECTING,
     val statusLine: String = "",
     val latestReply: String? = null,
@@ -249,6 +253,7 @@ class FreefallController(
     private val signInHelper = ChatGptSignIn(save = accountStore::save)
     private var signInJob: Job? = null
 
+    internal val confirmation = MutableStateFlow<ConfirmationPrompt?>(null)
     private val mutableSession = MutableStateFlow(SessionUiState())
     val sessionState: StateFlow<SessionUiState> = mutableSession.asStateFlow()
 
@@ -276,6 +281,13 @@ class FreefallController(
 
     init {
         shizukuHost?.setOnAccessChanged(::refreshScreenControl)
+        scope.launch {
+            combine(mutableSession, settings.state, FreefallAccessibilityService.connected) { session, prefs, connected ->
+                connected && prefs.volumeInterrupt && session.lifecycle == SessionLifecycle.RUNNING
+            }.collect { enabled ->
+                FreefallAccessibilityService.activeService()?.listenForVolumeShortcut(enabled)
+            }
+        }
         val cues = AssistantCueTracker()
         val player = AssistantCuePlayer()
         scope.launch { mutableSession.collect { state -> cues.next(state)?.let(player::play) } }
@@ -283,7 +295,7 @@ class FreefallController(
             FreefallAccessibilityService.connected.collect { refreshScreenControl() }
         }
         scope.launch {
-            combine(mutableSession, backgroundSince, settings.state) { _, _, _ -> }.collect {
+            combine(mutableSession, backgroundSince, settings.state, confirmation) { _, _, _, _ -> }.collect {
                 FreefallService.refreshIfRunning()
             }
         }
@@ -524,6 +536,7 @@ class FreefallController(
                 lifecycle = SessionLifecycle.STARTING,
                 virtualDisplay = profile.virtualDisplay,
                 assistantMode = assistantMode,
+                fromAssistant = profile.fromAssistant,
                 statusLine = "Starting Freefall…",
                 micMuted = !micWanted || !hasMicPermission(),
             )
@@ -579,6 +592,7 @@ class FreefallController(
                                     mutableSession.value.copy(
                                         lifecycle = if (starting) SessionLifecycle.STARTING else SessionLifecycle.RUNNING,
                                         phase = progress.phase,
+                                        earlyListening = starting && mutableSession.value.earlyListening,
                                         statusLine = progress.statusLine,
                                         latestReply = progress.latestReply,
                                         steps = progress.steps,
@@ -717,6 +731,7 @@ class FreefallController(
                 forceLiveMic = handsFree,
                 forceTts = useVirtual,
                 headset = headset,
+                fromAssistant = true,
             )
         startSession(cleanPrompt = "", profile = profile, returnToSharedApp = {})
         return AssistantLaunchResult.Started(virtualDisplay = useVirtual, assistantMode = useVirtual)
@@ -797,6 +812,8 @@ class FreefallController(
             }
         val title =
             when {
+                confirmation.value != null -> "צנחן · נדרש אישור"
+                state.earlyListening -> "מקשיב · מתחבר ל־Skydive"
                 paused -> "מושהה · צנחן פתוח"
                 state.phase == SessionPhase.CONNECTING -> "מתחבר · $suffix"
                 state.speaking -> "מדבר · $suffix"
@@ -808,6 +825,10 @@ class FreefallController(
             }
         val details =
             when {
+                confirmation.value != null -> {
+                    "פתח את צנחן כדי לאשר או לבטל."
+                }
+
                 state.micIssue != null -> {
                     hebrewStatusText(state.micIssue)
                 }
@@ -996,6 +1017,14 @@ class FreefallController(
             backgroundSince = backgroundSince,
             forceTts = profile.forceTts,
             headset = profile.headset,
+            fromAssistant = profile.fromAssistant,
+            onEarlyListening = {
+                val state = mutableSession.value
+                if (owns(attempt) && state.lifecycle == SessionLifecycle.STARTING && !state.micMuted) {
+                    budget.mark("קולט שמע בזמן החיבור")
+                    mutableSession.value = mutableSession.value.copy(earlyListening = true)
+                }
+            },
             mainRoutes = mainRoutes,
             virtualRouteFactory = buildVirtualRoute,
             virtualDisplayAvailable = { virtualDisplaySupported && shizukuHost?.isLiveReady() == true },
@@ -1023,7 +1052,7 @@ class FreefallController(
             onEndRequested = { if (owns(attempt)) endSession() },
             onSwitchToBackgroundRequested = { if (owns(attempt)) switchDisplayMode(background = true) },
             onMuteChanged = { muted ->
-                if (owns(attempt)) mutableSession.value = mutableSession.value.copy(micMuted = muted)
+                if (owns(attempt)) mutableSession.value = mutableSession.value.copy(micMuted = muted, earlyListening = false)
             },
             onMicrophoneIssue = { issue ->
                 if (owns(attempt)) mutableSession.value = mutableSession.value.copy(micIssue = issue)
@@ -1039,6 +1068,21 @@ class FreefallController(
                         frame?.bitmap?.recycle()
                     }
                 }
+            },
+            onConfirmation = confirm@{ request ->
+                if (!owns(attempt)) return@confirm false
+                val prompt = ConfirmationPrompt(request)
+                val dialog = if (backgroundSince.value != null) prompt.showOverlay(app) else null
+                if (dialog == null) confirmation.value = prompt
+                val approved =
+                    try {
+                        prompt.answer.await()
+                    } finally {
+                        prompt.answer.cancel()
+                        confirmation.compareAndSet(prompt, null)
+                        dialog?.dismiss()
+                    }
+                approved && owns(attempt) && prompt.unlocked(app)
             },
             onDisplayModeChanged = { isVirt ->
                 if (owns(attempt)) {

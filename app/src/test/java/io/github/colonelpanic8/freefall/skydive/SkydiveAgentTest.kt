@@ -11,6 +11,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -510,6 +511,296 @@ class SkydiveAgentTest {
             assertEquals(listOf(true to ""), peer.displaySwitches)
         }
 
+    @Test
+    fun `approved confirmation succeeds without output and lets the batch continue`() =
+        runTest {
+            peer.onConfirm = { true }
+            peer.batch(ready("ask", """"type":"computer.confirm","title":"Submit  order?","description":"Pay 20 ILS""""), tap)
+            peer.batch(done)
+            assertEquals(SessionOutcome.COMPLETED, agent.run("Order") {}.outcome)
+            assertEquals(listOf(ActionConfirmation("Submit order?", "Pay 20 ILS")), peer.confirmations)
+            assertEquals(listOf("succeeded", "succeeded", "succeeded"), peer.statuses())
+            assertEquals(1, peer.inputs.size)
+            val receipt = peer.receipts().first()
+            assertTrue("output" !in receipt && "code" !in receipt)
+        }
+
+    @Test
+    fun `restoring the verified screen permits only the approved batch to use its old timestamp`() =
+        runTest {
+            peer.onConfirm = {
+                peer.visibleSinceMillis = 1_500L
+                true
+            }
+            val captured = 2_208_988_801_000L
+            peer.batch(
+                ready("ask", """"type":"computer.confirm","title":"Send?"""", captured),
+                ready("send", """"type":"computer.click"""", captured),
+            )
+            peer.batch(ready("stale", """"type":"computer.click"""", captured))
+            peer.batch(done)
+            assertEquals(SessionOutcome.COMPLETED, agent.run("Send") {}.outcome)
+            assertEquals(listOf("succeeded", "succeeded", "failed", "succeeded"), peer.statuses())
+            assertEquals(1, peer.inputs.size)
+        }
+
+    @Test
+    fun `a safety check starting during confirmation blocks the trailing action`() =
+        runTest {
+            val answer = CompletableDeferred<Boolean>()
+            peer.onConfirm = { answer.await() }
+            peer.batch(ready("ask", """"type":"computer.confirm","title":"Send?""""), tap)
+            val result = async { agent.run("Send") {} }
+            runCurrent()
+            peer.event("""{"type":"computer.safety.started"}""")
+            runCurrent()
+            answer.complete(true)
+            runCurrent()
+            assertTrue(peer.inputs.isEmpty())
+            peer.event("""{"type":"computer.safety.finished","outcome":"blocked"}""")
+            assertEquals(SessionOutcome.FAILED, result.await().outcome)
+            assertTrue(peer.inputs.isEmpty())
+        }
+
+    @Test
+    fun `a remote close during confirmation wins over failed receipt delivery`() =
+        runTest {
+            peer.autoReconnect = true
+            peer.onConfirm = { awaitCancellation() }
+            peer.batch(ready("ask", """"type":"computer.confirm","title":"Send?""""), tap)
+            val result = async { agent.run("Send") {} }
+            runCurrent()
+            assertEquals(1, peer.openConfirmations)
+            peer.sendAllowed = false
+            peer.event("""{"type":"session.closed"}""")
+            assertEquals(SessionOutcome.COMPLETED, result.await().outcome)
+            assertEquals(0, peer.reconnections)
+            assertEquals(0, peer.openConfirmations)
+            assertTrue(peer.inputs.isEmpty())
+        }
+
+    @Test
+    fun `denied confirmation fails without output, suppresses the batch, and is not prompted twice`() =
+        runTest {
+            val ask = ready("ask", """"type":"computer.confirm","title":"Delete?"""")
+            peer.batch(ask, tap, ready("label", """"type":"computer.label","text":"x""""))
+            peer.batch(ask)
+            peer.batch(done)
+            assertEquals(SessionOutcome.COMPLETED, agent.run("Delete") {}.outcome)
+            assertEquals(1, peer.confirmations.size)
+            assertEquals(listOf("failed", "failed", "failed", "failed", "succeeded"), peer.statuses())
+            assertTrue(peer.inputs.isEmpty())
+            val receipt = peer.receipts().first()
+            assertEquals("execution_failed", receipt["code"]?.jsonPrimitive?.content)
+            assertTrue("output" !in receipt)
+        }
+
+    @Test
+    fun `denial also rejects actions queued during the prompt but permits a fresh request`() =
+        runTest {
+            val answer = CompletableDeferred<Boolean>()
+            peer.onConfirm = { answer.await() }
+            peer.batch(ready("ask", """"type":"computer.confirm","title":"Delete?""""))
+            val result = async { agent.run("Delete") {} }
+            runCurrent()
+            peer.batch(tap)
+            runCurrent()
+            answer.complete(false)
+            runCurrent()
+            assertTrue(peer.inputs.isEmpty())
+            assertEquals(listOf("failed", "failed"), peer.statuses())
+            peer.batch(ready("fresh", """"type":"computer.click""""))
+            peer.batch(done)
+            assertEquals(SessionOutcome.COMPLETED, result.await().outcome)
+            assertEquals(1, peer.inputs.size)
+        }
+
+    @Test
+    fun `later nested and top-level cancels end only the matching pending confirmation`() =
+        runTest {
+            peer.onConfirm = { awaitCancellation() }
+            val result = async { agent.run("Ask") {} }
+            runCurrent()
+            peer.batch(ready("c1", """"type":"computer.confirm","title":"Send?""""), tap)
+            runCurrent()
+            assertEquals(1, peer.openConfirmations)
+            peer.batch(ready("other", """"type":"computer.confirm.cancel","target_command_id":"someone_else""""))
+            runCurrent()
+            assertEquals(1, peer.openConfirmations)
+            peer.batch(ready("cancel", """"type":"computer.confirm.cancel""""))
+            runCurrent()
+            assertEquals(0, peer.openConfirmations)
+            assertEquals(listOf("failed", "failed", "succeeded", "succeeded"), peer.statuses())
+
+            peer.batch(ready("c2", """"type":"computer.confirm","title":"Send?""""))
+            runCurrent()
+            peer.event("""{"type":"computer.confirm.cancel","target_command_id":"c2"}""")
+            runCurrent()
+            assertEquals(0, peer.openConfirmations)
+            peer.batch(done)
+            assertEquals(SessionOutcome.COMPLETED, result.await().outcome)
+            assertEquals(listOf("failed", "failed", "succeeded", "succeeded", "failed", "succeeded"), peer.statuses())
+            assertTrue(peer.inputs.isEmpty())
+        }
+
+    @Test
+    fun `same-batch and earlier targeted cancels follow command order`() =
+        runTest {
+            peer.onConfirm = { true }
+            peer
+                .batch(
+                    ready("c_same", """"type":"computer.confirm","title":"Send?""""),
+                    ready("x1", """"type":"computer.confirm.cancel""""),
+                )
+            peer
+                .batch(
+                    ready("x2", """"type":"computer.confirm.cancel""""),
+                    ready("c_after", """"type":"computer.confirm","title":"Send?""""),
+                )
+            peer.batch(ready("x3", """"type":"computer.confirm.cancel","target_command_id":"c_later""""))
+            peer.batch(ready("c_later", """"type":"computer.confirm","title":"Send?""""))
+            peer.batch(done)
+            assertEquals(SessionOutcome.COMPLETED, agent.run("Ask") {}.outcome)
+            assertEquals(1, peer.confirmations.size)
+            assertEquals(listOf("failed", "succeeded", "succeeded", "succeeded", "succeeded", "failed", "succeeded"), peer.statuses())
+        }
+
+    @Test
+    fun `confirmation times out, yields to follow-ups, and ends on safety blocks`() =
+        runTest {
+            peer.onConfirm = { awaitCancellation() }
+            val result = async { agent.run("Ask") {} }
+            runCurrent()
+            peer.batch(ready("timeout", """"type":"computer.confirm","title":"Send?""""))
+            advanceTimeBy(60_001)
+            runCurrent()
+            assertEquals(listOf("failed"), peer.statuses())
+
+            peer.batch(ready("steered", """"type":"computer.confirm","title":"Send?""""))
+            runCurrent()
+            agent.sendFollowUp("Never mind")
+            runCurrent()
+            assertEquals(listOf("failed", "failed"), peer.statuses())
+            val steer = peer.sent.single { it["type"]?.jsonPrimitive?.content == "input.text.append" }
+            peer.event("""{"type":"input.accepted","client_event_id":${steer["event_id"]}}""")
+
+            peer.batch(ready("blocked", """"type":"computer.confirm","title":"Send?""""), tap)
+            runCurrent()
+            assertEquals(1, peer.openConfirmations)
+            peer.event("""{"type":"computer.safety.finished","outcome":"blocked"}""")
+            assertEquals(SessionOutcome.FAILED, result.await().outcome)
+            assertEquals(0, peer.openConfirmations)
+            assertTrue(peer.inputs.isEmpty())
+        }
+
+    @Test
+    fun `stopping during a confirmation cancels the prompt`() =
+        runTest {
+            peer.onConfirm = { awaitCancellation() }
+            peer.batch(ready("ask", """"type":"computer.confirm","title":"Send?""""), tap)
+            val result = async { agent.run("Ask") {} }
+            runCurrent()
+            assertEquals(1, peer.openConfirmations)
+            agent.cancel()
+            result.await()
+            assertEquals(0, peer.openConfirmations)
+            assertTrue(peer.inputs.isEmpty())
+            assertTrue(peer.closed)
+        }
+
+    @Test
+    fun `model return to the main screen needs explicit approval`() =
+        runTest {
+            peer.supportsPinch = true
+            peer.supportsBackgroundSwitch = true
+            peer.batch(ready("deny", """"type":"computer.text","text":"@ff screen""""), tap)
+            val result = async { agent.run("Start") {} }
+            runCurrent()
+            assertTrue(peer.displaySwitches.isEmpty())
+            assertEquals(listOf("failed", "failed"), peer.statuses())
+            assertTrue(peer.confirmations.single().returnsToMainScreen)
+
+            peer.onConfirm = { true }
+            peer.batch(ready("allow", """"type":"computer.text","text":"@ff screen""""))
+            runCurrent()
+            assertEquals(listOf(false to ""), peer.displaySwitches)
+            peer.batch(done)
+            assertEquals(SessionOutcome.COMPLETED, result.await().outcome)
+        }
+
+    @Test
+    fun `a failed follow-up send neither replays nor blocks the next conversation`() =
+        runTest {
+            peer.autoReconnect = true
+            peer.sendAllowed = false
+            val progress = mutableListOf<String>()
+            val result = async { agent.run("Start") { progress += it.statusLine } }
+            runCurrent()
+            agent.sendFollowUp("Send the draft")
+            runCurrent()
+            assertEquals(1, peer.reconnections)
+            assertTrue(progress.any { it.contains("ייתכן שההודעה האחרונה") })
+            peer.sendAllowed = true
+            peer.batch(tap)
+            peer.batch(done)
+            assertEquals(SessionOutcome.COMPLETED, result.await().outcome)
+            assertEquals(1, peer.inputs.size)
+            assertTrue(peer.sent.none { it["type"]?.jsonPrimitive?.content == "input.text.append" })
+        }
+
+    @Test
+    fun `lost transport reconnects once when opted in and never replays work`() =
+        runTest {
+            peer.autoReconnect = true
+            val statuses = mutableListOf<String>()
+            val result = async { agent.run("Tap") { statuses += it.statusLine } }
+            runCurrent()
+            peer.batch(tap)
+            runCurrent()
+            peer.events.close(SkydiveDisconnected())
+            runCurrent()
+            assertEquals(1, peer.reconnections)
+            assertTrue(peer.interruptedBeforeReconnect)
+            assertTrue(statuses.any { it.startsWith("התחברתי מחדש") })
+            assertEquals(1, peer.inputs.size)
+            assertEquals(0, peer.sent.count { it["type"]?.jsonPrimitive?.content == "input.text.append" })
+
+            peer.events.close(SkydiveDisconnected())
+            assertEquals(SessionOutcome.FAILED, result.await().outcome)
+            assertEquals(1, peer.reconnections)
+        }
+
+    @Test
+    fun `lost transport without opt-in fails without reconnecting`() =
+        runTest {
+            val result = async { agent.run("Tap") {} }
+            runCurrent()
+            peer.events.close(SkydiveDisconnected())
+            assertEquals(SessionOutcome.FAILED, result.await().outcome)
+            assertEquals(0, peer.reconnections)
+        }
+
+    @Test
+    fun `interrupted gesture pauses, drops the rest of its batch, and keeps the session`() =
+        runTest {
+            var interruptions = 1
+            peer.execute = { if (interruptions-- > 0) throw GestureInterrupted() }
+            peer.batch(tap, ready("same-batch", """"type":"computer.click""""))
+            peer.batch(ready("typing", """"type":"computer.text","text":"stale""""))
+            val run = async { agent.run("Tap") {} }
+            advanceTimeBy(501)
+            runCurrent()
+            assertEquals(listOf("failed", "failed", "failed"), peer.statuses())
+            peer.visibleSinceMillis = 1_501L
+            peer.batch(ready("next", """"type":"computer.click""""))
+            peer.batch(done)
+            val result = run.await()
+            assertEquals(SessionOutcome.COMPLETED, result.outcome)
+            assertEquals(listOf("failed", "failed", "failed", "succeeded", "succeeded"), peer.statuses())
+            assertEquals(listOf("interrupted", "ok"), result.steps.map { it.status })
+            assertEquals(2, peer.inputs.size)
+        }
+
     private fun ready(
         id: String,
         command: String,
@@ -524,6 +815,21 @@ class SkydiveAgentTest {
         override var visibleSinceMillis: Long? = 0L
         override var frameAfterInput = true
         override var events = Channel<String>(Channel.UNLIMITED)
+        override var autoReconnect = false
+        var onConfirm: suspend (ActionConfirmation) -> Boolean = { false }
+        val confirmations = mutableListOf<ActionConfirmation>()
+        var openConfirmations = 0
+
+        override suspend fun confirm(request: ActionConfirmation): Boolean {
+            confirmations += request
+            openConfirmations++
+            try {
+                return onConfirm(request)
+            } finally {
+                openConfirmations--
+            }
+        }
+
         var reconnections = 0
         val displaySwitches = mutableListOf<Pair<Boolean, String>>()
         val openedApps = mutableListOf<String>()
@@ -535,9 +841,20 @@ class SkydiveAgentTest {
 
         override fun canSwitchDisplay(background: Boolean): String? = switchBlockedReason
 
-        override fun interrupt() = Unit
+        private var interrupted = false
+        var interruptedBeforeReconnect = false
+
+        override fun interrupt() {
+            interrupted = true
+        }
+
+        override fun requireFreshFrame() {
+            visibleSinceMillis = null
+        }
 
         override suspend fun reconnect(): SkydiveDisplay {
+            interruptedBeforeReconnect = interrupted
+            interrupted = false
             reconnections++
             events = Channel(Channel.UNLIMITED)
             return connect("")
@@ -608,18 +925,17 @@ class SkydiveAgentTest {
 
         fun batch(vararg updates: String) = event("""{"type":"computer.commands","updates":[${updates.joinToString()}]}""")
 
-        fun statuses() =
-            sent.flatMap { it["results"]?.jsonArray.orEmpty() }.map {
-                it.jsonObject
-                    .getValue("status")
-                    .jsonPrimitive.content
-            }
+        fun receipts() = sent.flatMap { it["results"]?.jsonArray.orEmpty() }.map { it.jsonObject }
+
+        fun statuses() = receipts().map { it.getValue("status").jsonPrimitive.content }
 
         override suspend fun connect(goal: String) = SkydiveDisplay(500, 1000, 1000, 2000)
 
         override suspend fun stream(): Nothing = onStream()
 
-        override fun send(event: String) = sent.add(Json.parseToJsonElement(event).jsonObject)
+        var sendAllowed = true
+
+        override fun send(event: String) = sendAllowed && sent.add(Json.parseToJsonElement(event).jsonObject)
 
         override fun moveCursor(
             x: Int,

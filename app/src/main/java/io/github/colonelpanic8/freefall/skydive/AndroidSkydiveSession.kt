@@ -10,6 +10,8 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.media.AudioManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
@@ -19,6 +21,7 @@ import androidx.core.graphics.createBitmap
 import io.github.colonelpanic8.freefall.assistant.HeadsetRequest
 import io.github.colonelpanic8.freefall.control.AppLauncher
 import io.github.colonelpanic8.freefall.control.CaptureRejected
+import io.github.colonelpanic8.freefall.control.FreefallAccessibilityService
 import io.github.colonelpanic8.freefall.control.PhoneShortcuts
 import io.github.colonelpanic8.freefall.control.PortalCommand
 import io.github.colonelpanic8.freefall.control.PortalCommandFailure
@@ -35,9 +38,12 @@ import io.github.colonelpanic8.freefall.skydive.overlay.HudActions
 import io.github.colonelpanic8.freefall.skydive.overlay.HudTone
 import io.github.colonelpanic8.freefall.skydive.overlay.SkydiveInkOverlay
 import io.github.colonelpanic8.freefall.skydive.overlay.overlayPermissionGranted
+import io.github.colonelpanic8.freefall.skydive.overlay.statusBarHeightPx
 import io.github.colonelpanic8.freefall.ui.hebrewStatusText
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
@@ -54,7 +60,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.webrtc.JavaI420Buffer
-import org.webrtc.PeerConnectionFactory
 import org.webrtc.VideoFrame
 import org.webrtc.YuvHelper
 import java.io.IOException
@@ -93,6 +98,8 @@ internal class AndroidSkydiveSession(
     private val backgroundSince: StateFlow<Long?> = MutableStateFlow(0L),
     private val forceTts: Boolean = false,
     private val headset: HeadsetRequest? = null,
+    private val fromAssistant: Boolean = false,
+    private val onEarlyListening: () -> Unit = {},
     private val mainRoutes: List<ScreenRoute> = emptyList(),
     private val virtualRouteFactory: (() -> ScreenRoute)? = null,
     private val virtualDisplayAvailable: () -> Boolean = { virtualRouteFactory != null },
@@ -107,6 +114,7 @@ internal class AndroidSkydiveSession(
     private val onMicrophoneIssue: (String?) -> Unit = {},
     private val onSpeakingChanged: (Boolean) -> Unit = {},
     private val onPreviewFrame: (VirtualPreviewFrame?) -> Unit = {},
+    private val onConfirmation: suspend (ActionConfirmation) -> Boolean,
     private val onDisplayModeChanged: (virtualDisplay: Boolean) -> Unit = {},
 ) : SkydiveSession {
     private val keyguard = checkNotNull(context.getSystemService(KeyguardManager::class.java))
@@ -135,7 +143,13 @@ internal class AndroidSkydiveSession(
     private var activeTone = HudTone.LISTENING
     private val screenLevel = MicrophoneLevel()
     private val level = { screenLevel.level }
-    private var listeningFactory: PeerConnectionFactory? = null
+
+    @Volatile private var listening: ScreenWebRtcFactory.ListeningAudio? = null
+    private val mainThread = Handler(Looper.getMainLooper())
+    private val early = if (fromAssistant) EarlyAudio(onCaptured = ::onEarlyCaptured) else null
+
+    /** Set while this session's early recorder claim may still be held. */
+    @Volatile private var earlyClaimed = false
     private val audio = checkNotNull(app.getSystemService(AudioManager::class.java))
     private val inputs = Mutex()
     private val tts = FreefallTts(app, ::onTtsSpeakingChanged)
@@ -148,11 +162,56 @@ internal class AndroidSkydiveSession(
 
     @Volatile override var streamProblem: String? = null
         private set
+    override val autoReconnect = true
+
+    override suspend fun confirm(request: ActionConfirmation): Boolean {
+        if (stopped || connecting || !peer.ready) return false
+        if (isVirtual) {
+            if (!onConfirmation(request)) return false
+            checkScreen(allowLocked = !request.returnsToMainScreen)
+            return !stopped && !connecting && peer.ready
+        }
+        val video = activeVideo ?: return false
+        val statusBar = ScreenRegion(0, 0, display.screenWidth, statusBarHeightPx(app))
+        val before = video.retainFrame() ?: return false
+        try {
+            if (!onConfirmation(request)) return false
+            // Reuse a pre-dialog timestamp only after a fresh capture shows the same screen.
+            requireFreshFrame()
+            val restored =
+                withTimeoutOrNull(4_000L) {
+                    var matched = false
+                    do {
+                        if (visibleSinceMillis != null) {
+                            matched = withContext(Dispatchers.Default) { video.matches(before, statusBar) }
+                        }
+                        if (!matched) delay(80)
+                    } while (!matched)
+                    true
+                }
+            if (restored != true || visibleSinceMillis == null) return false
+            checkScreen()
+            return !stopped && !connecting && peer.ready
+        } finally {
+            before.buffer.release()
+        }
+    }
+
+    private suspend fun hudRegion(): ScreenRegion? {
+        if (isVirtual || Build.VERSION.SDK_INT < 26) return null
+        return withContext(Dispatchers.Main.immediate) {
+            hudOverlay?.captureBounds()?.let { ScreenRegion(it.left, it.top, it.right, it.bottom) }
+        }
+    }
+
     override val backend get() = route.name
     override val supportsPinch get() = ::route.isInitialized && route.supportsPinch
     override val supportsBackgroundSwitch
         get() = virtualRouteFactory != null && virtualDisplayAvailable() && mainRoutes.isNotEmpty() && signalerFactory != null
     private val isVirtual get() = ::route.isInitialized && route.virtualDisplay
+
+    /** The selected route, or before selection the route kind this attempt is preparing. */
+    private val intendedVirtual get() = if (::route.isInitialized) route.virtualDisplay else routes.any { it.virtualDisplay }
 
     @Volatile private var virtualSince = System.currentTimeMillis()
 
@@ -168,8 +227,25 @@ internal class AndroidSkydiveSession(
     @Volatile private var cursor: ScreenPoint? = null
 
     @Volatile private var frameFor: Long? = null
+
+    @Volatile private var frameStarted = 0L
+
+    @Volatile private var captureAfter = -1L
+
+    override fun requireFreshFrame() {
+        captureAfter = SystemClock.elapsedRealtime()
+        inputCompleted.trySend(Unit)
+    }
+
     override val visibleSinceMillis: Long?
-        get() = if (isVirtual) virtualSince.takeIf { it == frameFor } else backgroundSince.value?.takeIf { it == frameFor }
+        get() {
+            if (frameStarted <= captureAfter) return null
+            if (isVirtual) return virtualSince.takeIf { it == frameFor }
+            val since = backgroundSince.value?.takeIf { it == frameFor } ?: return null
+            val touch = FreefallAccessibilityService.activeService()?.touch ?: return since
+            return touch.visibleSince(since, frameStarted)
+        }
+
     override val overlayProblem: String?
         get() =
             when {
@@ -240,6 +316,7 @@ internal class AndroidSkydiveSession(
 
     override fun interrupt() {
         connecting = true
+        stopEarlyListening()
         tts.stop()
         syncMicrophone()
     }
@@ -252,14 +329,78 @@ internal class AndroidSkydiveSession(
     }
 
     private fun syncMicrophone() {
-        if (!::peer.isInitialized || !peer.connected) {
+        if (earlyClaimed && earlyRevoked()) stopEarlyListening()
+        if (!::peer.isInitialized) {
             screenLevel.computeLevel = false
             return
         }
-        val authorized = !connecting && !stopped && microphoneProblem == null && (isVirtual || backgroundSince.value != null)
+        // The data channel can be closed while the old audio transport is still live.
+        val currentPeer = peer
+        val authorized =
+            currentPeer.ready && !connecting && !stopped && microphoneProblem == null && (isVirtual || backgroundSince.value != null)
         val listening = authorized && !ttsSpeaking
         screenLevel.computeLevel = listening && !isVirtual
-        peer.listen(listening)
+        currentPeer.listen(listening)
+        // Native recording and the track are on now; queued speech may follow after one silent buffer.
+        if (listening && early?.holding == true && currentPeer.ready) {
+            val queued = early.authorize()
+            if (queued >= 0L) Log.i(TAG, "Replaying ${queued}ms of audio captured while connecting")
+        }
+    }
+
+    /** True when audio held during startup may no longer reach Skydive. */
+    private fun earlyRevoked(virtual: Boolean = intendedVirtual): Boolean =
+        stopped ||
+            userMuted ||
+            ttsSpeaking ||
+            silent != null ||
+            screenLevel.failed ||
+            early?.overflowed == true ||
+            early?.unsupported == true ||
+            microphone() != null ||
+            unavailable() != null ||
+            (!virtual && (backgroundSince.value == null || keyguard.isKeyguardLocked || !power.isInteractive))
+
+    /** Discards held audio and releases the early recorder claim. Safe from any thread, repeatedly. */
+    private fun stopEarlyListening() {
+        val queue = early ?: return
+        if (!earlyClaimed) return
+        earlyClaimed = false
+        val shown = queue.active
+        queue.invalidate()
+        listening?.stopEarly()
+        if (shown) mainThread.post { if (!stopped) onMuteChanged(microphoneProblem != null) }
+    }
+
+    private fun onEarlyCaptured(generation: Long) {
+        mainThread.post {
+            if (!stopped && early?.isCurrent(generation) == true) onEarlyListening()
+        }
+    }
+
+    /**
+     * Starts the side-button recorder before screen preparation when every capture gate holds now.
+     * The returned job also builds the native factory, overlapping the screen work.
+     */
+    private fun CoroutineScope.startEarlyListening(anyVirtual: Boolean): Job? {
+        val queue = early ?: return null
+        if (earlyRevoked(virtual = anyVirtual) || !queue.arm()) return null
+        earlyClaimed = true
+        val preferred = headset?.preferredInput(audio)
+        return launch(Dispatchers.IO) {
+            try {
+                val created = factory.createListeningAudio(screenLevel, preferred, queue)
+                listening = created
+                // Not a budget stage: screen preparation owns the visible startup stage meanwhile.
+                if (created.startEarly()) Log.i(TAG, "Early microphone started") else stopEarlyListening()
+                created.factory
+            } catch (error: Exception) {
+                Log.w(TAG, "Early microphone unavailable; listening starts after connecting", error)
+                stopEarlyListening()
+                listening?.close()
+                listening = null
+            }
+        }
     }
 
     private fun onTtsSpeakingChanged(speaking: Boolean) {
@@ -306,17 +447,45 @@ internal class AndroidSkydiveSession(
         withContext(Dispatchers.Default) {
             val anyVirtual = routes.any { it.virtualDisplay }
             checkScreen(allowLocked = anyVirtual)
-            budget.run("מפעיל שליטה במסך", 10_000L) { prepareScreen(routes, anyVirtual) }
-            checkScreen()
-            silent = microphone()
-            if (goal.isBlank() || dynamicForceTts) silent?.let { throw SkydiveFailure(it) }
-            if (silent == null) {
-                listeningFactory = factory.createListeningFactory(screenLevel, headset?.preferredInput(audio))
+            val earlyStart = startEarlyListening(anyVirtual)
+            val earlyGate =
+                earlyStart?.let {
+                    launch {
+                        while (earlyClaimed && early?.holding == true) {
+                            if (earlyRevoked()) stopEarlyListening()
+                            delay(EARLY_GATE_POLL_MS)
+                        }
+                    }
+                }
+            try {
+                budget.run("מפעיל שליטה במסך", 10_000L) { prepareScreen(routes, anyVirtual) }
+                checkScreen()
+                silent = microphone()
+                if (goal.isBlank() || dynamicForceTts) silent?.let { throw SkydiveFailure(it) }
+                earlyStart?.join()
+                if (silent == null) {
+                    // Recheck the route that prepareScreen actually selected.
+                    if (earlyClaimed && earlyRevoked()) stopEarlyListening()
+                    if (listening == null) {
+                        val created = factory.createListeningAudio(screenLevel, headset?.preferredInput(audio))
+                        listening = created
+                        created.factory
+                    }
+                } else {
+                    stopEarlyListening()
+                    withContext(Dispatchers.IO + NonCancellable) { listening?.close() }
+                    listening = null
+                }
+                if (shouldSpeakReply()) {
+                    withContext(Dispatchers.Main.immediate) { tts.warmUp() }
+                }
+                negotiate(goal)
+            } catch (error: Throwable) {
+                stopEarlyListening()
+                throw error
+            } finally {
+                earlyGate?.cancel()
             }
-            if (shouldSpeakReply()) {
-                withContext(Dispatchers.Main.immediate) { tts.warmUp() }
-            }
-            negotiate(goal)
         }
 
     override fun canSwitchDisplay(background: Boolean): String? {
@@ -335,6 +504,7 @@ internal class AndroidSkydiveSession(
     }
 
     override suspend fun reconnect(): SkydiveDisplay {
+        stopEarlyListening()
         resetVisualState()
         return withContext(Dispatchers.Default) {
             budget.run("סוגר את החיבור הקודם", 4_000L) {
@@ -363,6 +533,7 @@ internal class AndroidSkydiveSession(
         if (background && !virtualDisplayAvailable()) {
             throw SkydiveRejected("Shizuku אינו זמין כרגע, לא ניתן לעבור למסך ברקע.")
         }
+        stopEarlyListening()
         resetVisualState()
         return withContext(Dispatchers.Default) {
             budget.run("סוגר את החיבור הקודם", 4_000L) {
@@ -559,13 +730,14 @@ internal class AndroidSkydiveSession(
     }
 
     private suspend fun negotiate(goal: String): SkydiveDisplay {
-        val rtcFactory = listeningFactory ?: factory.screenFactory
+        val rtcFactory = listening?.factory ?: factory.screenFactory
         try {
             StartupNetwork(app).use { network ->
                 retryUnsentOffer {
                     val ready = budget.run("Waiting for the network", 6_000L) { network.awaitReady() }
                     checkScreen()
-                    val candidate = SkydivePeer(rtcFactory)
+                    // Only this unsent-offer retry may keep the queue held for the same attempt.
+                    val candidate = SkydivePeer(rtcFactory, holdRecording = early?.holding == true)
                     peer = candidate
                     try {
                         val signaling =
@@ -587,7 +759,9 @@ internal class AndroidSkydiveSession(
         }
         checkScreen()
         if (!peer.connected) throw SkydiveDisconnected()
+        if (early?.overflowed == true) throw SkydiveFailure(EARLY_OVERFLOW)
         connecting = false
+        if (early?.holding == true) withContext(Dispatchers.Main.immediate) { syncMicrophone() }
         if (silent == null && (goal.isBlank() || dynamicForceTts)) {
             budget.run("מפעיל את המיקרופון", 3_000L) { awaitMicrophone() }
         }
@@ -640,6 +814,7 @@ internal class AndroidSkydiveSession(
         val before = screenLevel.sampleCount
         withContext(Dispatchers.Main.immediate) { syncMicrophone() }
         while (!userMuted && screenLevel.sampleCount == before) {
+            if (early?.overflowed == true) throw SkydiveFailure(EARLY_OVERFLOW)
             microphoneProblem?.let { throw SkydiveFailure(it) }
             delay(20)
         }
@@ -672,6 +847,7 @@ internal class AndroidSkydiveSession(
                     launch(Dispatchers.Main.immediate) {
                         backgroundSince.collect { background ->
                             if (background == null) {
+                                stopEarlyListening()
                                 screenLevel.computeLevel = false
                                 peer.listen(false)
                                 frameFor = null
@@ -706,6 +882,7 @@ internal class AndroidSkydiveSession(
                     if (wokeByInput) staticFrames = 0
                     val started = SystemClock.elapsedRealtime()
                     checkScreen()
+                    val capturedHud = hudRegion()
                     val frame =
                         try {
                             route.capture()
@@ -730,6 +907,8 @@ internal class AndroidSkydiveSession(
                         }
                     missedFrame = false
                     frame.use {
+                        // A layout transition during capture leaves the pixels' HUD bounds ambiguous.
+                        if (capturedHud != hudRegion()) return@use
                         currentCoroutineContext().ensureActive()
                         checkScreen()
                         if (it.display != display) throw SkydiveFailure("The display size changed. Start a new Freefall session.")
@@ -754,7 +933,7 @@ internal class AndroidSkydiveSession(
                             val activeCursor = cursor
                             val forceEncode =
                                 !mediaHealthy ||
-                                    frameFor != background ||
+                                    visibleSinceMillis == null ||
                                     sentGeneration != generation
                             val keepaliveDue = started - lastSentAt >= STATIC_KEEPALIVE_MS
                             val knownUnchangedVirtual =
@@ -774,6 +953,7 @@ internal class AndroidSkydiveSession(
                                             it.bitmap,
                                             activeCursor,
                                             peer,
+                                            capturedHud,
                                             forceEncode = forceEncode,
                                             allowKeepalive = keepaliveDue,
                                         )
@@ -869,6 +1049,7 @@ internal class AndroidSkydiveSession(
         background: Long,
         now: Long,
     ) {
+        frameStarted = now
         val resuming = frameFor != background
         if (resuming) mediaHealthy = false
         val previousIssue = microphoneIssue
@@ -1158,12 +1339,15 @@ internal class AndroidSkydiveSession(
             try {
                 if (::peer.isInitialized) peer.close()
             } finally {
-                listeningFactory?.dispose()
+                listening?.close()
             }
         }
     }
 
     private companion object {
+        const val TAG = "FreefallSession"
+        const val EARLY_GATE_POLL_MS = 100L
+        const val EARLY_OVERFLOW = "החיבור ארך יותר מדי והשמע שנקלט בזמן ההמתנה נמחק. נסה שוב."
         const val PREVIEW_INTERVAL_MS = 140L
         const val HEALTHY_SAMPLE_INTERVAL_MS = 10_000L
         const val STATIC_KEEPALIVE_MS = 1_000L
@@ -1204,7 +1388,55 @@ internal fun formatScreenControlFailure(
     }
 }
 
+/** Physical screen rectangle with exclusive right and bottom edges. */
+internal data class ScreenRegion(
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int,
+)
+
 internal object FrameDiff {
+    /** Compare the app content on a full-size luma or subsampled chroma plane. */
+    fun sameContent(
+        a: ByteBuffer,
+        b: ByteBuffer,
+        display: SkydiveDisplay,
+        stride: Int,
+        subsampling: Int,
+        ignored: List<ScreenRegion>,
+    ): Boolean {
+        if (a == b) return true
+        val width = (display.width + subsampling - 1) / subsampling
+        val height = (display.height + subsampling - 1) / subsampling
+        val masks =
+            ignored.map {
+                ScreenRegion(
+                    it.left * width / display.screenWidth,
+                    it.top * height / display.screenHeight,
+                    (it.right * width + display.screenWidth - 1) / display.screenWidth,
+                    (it.bottom * height + display.screenHeight - 1) / display.screenHeight,
+                )
+            }
+        for (y in 0 until height) {
+            var x = 0
+            while (x < width) {
+                val offset = y * stride + x
+                if (x + 8 <= width && a.getLong(offset) == b.getLong(offset)) {
+                    x += 8
+                    continue
+                }
+                if (a.get(offset) != b.get(offset) &&
+                    masks.none { x >= it.left && x < it.right && y >= it.top && y < it.bottom }
+                ) {
+                    return false
+                }
+                x++
+            }
+        }
+        return true
+    }
+
     /** Full byte-exact RGBA comparison with zero allocations; catches any single-pixel change. */
     fun sameRgba(
         a: ByteBuffer,
@@ -1225,6 +1457,24 @@ internal object FrameDiff {
     }
 }
 
+/** Bounds and pixels belong to the same capture, even if the live HUD has since changed. */
+internal class CapturedScreen(
+    val buffer: JavaI420Buffer,
+    val hud: ScreenRegion?,
+) {
+    fun matches(
+        other: CapturedScreen,
+        display: SkydiveDisplay,
+        statusBar: ScreenRegion,
+    ): Boolean {
+        val ignored = listOfNotNull(statusBar, hud, other.hud)
+        val next = other.buffer
+        return FrameDiff.sameContent(buffer.dataY, next.dataY, display, next.strideY, 1, ignored) &&
+            FrameDiff.sameContent(buffer.dataU, next.dataU, display, next.strideU, 2, ignored) &&
+            FrameDiff.sameContent(buffer.dataV, next.dataV, display, next.strideV, 2, ignored)
+    }
+}
+
 private class ScreenVideo(
     private val display: SkydiveDisplay,
     private val placeText: Boolean,
@@ -1238,7 +1488,7 @@ private class ScreenVideo(
     private var lastRgba: ByteBuffer? = null
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val lumaLock = Any()
-    private var cachedI420: JavaI420Buffer? = null
+    private var cachedFrame: CapturedScreen? = null
     private var cachedDetail: ScreenDetail? = null
     private var imageUpToDate = false
     private var hasLastFrame = false
@@ -1252,6 +1502,7 @@ private class ScreenVideo(
         bitmap: Bitmap,
         pointer: ScreenPoint?,
         peer: SkydivePeer,
+        capturedHud: ScreenRegion?,
         forceEncode: Boolean = true,
         allowKeepalive: Boolean = false,
     ): Boolean {
@@ -1286,7 +1537,7 @@ private class ScreenVideo(
                 hasLastFrame &&
                 prev != null &&
                 pointer == lastPointer &&
-                cachedI420 != null &&
+                cachedFrame != null && cachedFrame?.hud == capturedHud &&
                 FrameDiff.sameRgba(rgba, prev, byteCount)
         if (unchanged) {
             if (allowKeepalive) resendCached(peer)
@@ -1316,8 +1567,8 @@ private class ScreenVideo(
             throw error
         }
         synchronized(lumaLock) {
-            cachedI420?.release()
-            cachedI420 = buffer
+            cachedFrame?.buffer?.release()
+            cachedFrame = CapturedScreen(buffer, capturedHud)
             cachedDetail = null
         }
         lastPointer = pointer
@@ -1332,13 +1583,22 @@ private class ScreenVideo(
         return true
     }
 
+    fun retainFrame(): CapturedScreen? = synchronized(lumaLock) { cachedFrame?.also { it.buffer.retain() } }
+
+    fun matches(
+        previous: CapturedScreen,
+        statusBar: ScreenRegion,
+    ): Boolean {
+        val current = retainFrame() ?: return false
+        try {
+            return previous.matches(current, display, statusBar)
+        } finally {
+            current.buffer.release()
+        }
+    }
+
     fun resendCached(peer: SkydivePeer): Boolean {
-        val buffer =
-            synchronized(lumaLock) {
-                val current = cachedI420 ?: return false
-                current.retain()
-                current
-            }
+        val buffer = retainFrame()?.buffer ?: return false
         val frame = VideoFrame(buffer, 0, System.nanoTime())
         try {
             peer.frame(frame)
@@ -1352,7 +1612,7 @@ private class ScreenVideo(
         synchronized(lumaLock) {
             if (!placeText) return null
             cachedDetail?.let { return it }
-            val buffer = cachedI420 ?: return null
+            val buffer = cachedFrame?.buffer ?: return null
             ScreenDetail(display, buffer.dataY.duplicate(), buffer.strideY).also { cachedDetail = it }
         }
 
@@ -1364,8 +1624,8 @@ private class ScreenVideo(
 
     fun close() {
         synchronized(lumaLock) {
-            cachedI420?.release()
-            cachedI420 = null
+            cachedFrame?.buffer?.release()
+            cachedFrame = null
             cachedDetail = null
         }
         lastRgba = null

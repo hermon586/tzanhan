@@ -48,6 +48,13 @@ sealed interface InputVisual {
     ) : InputVisual
 }
 
+/** One user decision about a single action Skydive is waiting to perform. */
+data class ActionConfirmation(
+    val title: String,
+    val detail: String?,
+    val returnsToMainScreen: Boolean = false,
+)
+
 /** A live Skydive screen session. */
 interface SkydiveSession {
     val backend: String
@@ -86,6 +93,9 @@ interface SkydiveSession {
     /** A pointer action needs an image captured after the previous input was delivered. */
     val frameAfterInput: Boolean get() = true
 
+    /** Suspend input eligibility until a new capture starts after the interruption. */
+    fun requireFreshFrame()
+
     /** Returns why nothing was drawn, or null once the mark is on screen. */
     suspend fun draw(ink: SkydiveInk): String? = "Drawing is unavailable."
 
@@ -95,6 +105,12 @@ interface SkydiveSession {
 
     /** Discard the previous command channel and negotiate a fresh, empty conversation. */
     suspend fun reconnect(): SkydiveDisplay
+
+    /** Whether a lost transport may be replaced once with [reconnect]. Only real transports opt in. */
+    val autoReconnect: Boolean get() = false
+
+    /** Ask the user about one action. Must stay cancellable; anything but an explicit approval is false. */
+    suspend fun confirm(request: ActionConfirmation): Boolean = false
 
     /** Non-null reason why switching displays cannot proceed right now, checked before tearing down the active peer. */
     fun canSwitchDisplay(background: Boolean): String? = null

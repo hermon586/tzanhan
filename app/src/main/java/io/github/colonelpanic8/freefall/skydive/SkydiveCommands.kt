@@ -54,6 +54,45 @@ internal sealed interface ScreenCommand {
     data class LocalAction(
         val action: LocalPhoneAction,
     ) : ScreenCommand
+
+    data class Confirm(
+        val request: ActionConfirmation,
+    ) : ScreenCommand
+
+    /** A null target cancels every confirmation that came before it. */
+    data class ConfirmCancel(
+        val target: String?,
+    ) : ScreenCommand
+}
+
+internal const val CONFIRM = "computer.confirm"
+internal const val CONFIRM_CANCEL = "computer.confirm.cancel"
+
+internal fun JsonObject.confirmCancelTarget(): String? =
+    listOf("target_command_id", "confirm_id", "command_id")
+        .firstNotNullOfOrNull { str(it) }
+        ?.trim()
+        ?.takeIf(String::isNotEmpty)
+
+internal fun JsonObject.actionConfirmation(): ActionConfirmation {
+    val whitespace = Regex("\\s+")
+
+    fun line(text: String) = text.trim().replace(whitespace, " ")
+    val title =
+        listOf("title", "prompt", "text", "message", "description", "action")
+            .firstNotNullOfOrNull { key -> str(key)?.let(::line)?.takeIf(String::isNotEmpty) }
+    val detail =
+        listOf("description", "message", "body", "detail", "reason", "text", "action")
+            .firstNotNullOfOrNull { key ->
+                str(key)
+                    ?.lines()
+                    ?.map(::line)
+                    ?.filter(String::isNotEmpty)
+                    ?.joinToString("\n")
+                    ?.takeIf { it.isNotEmpty() && !it.equals(title, ignoreCase = true) }
+            }
+    if (title == null && detail == null) throw SkydiveRejected("בקשת אישור ללא פרטי פעולה")
+    return ActionConfirmation(title ?: "נדרש אישור לפעולה", detail)
 }
 
 sealed interface LocalPhoneAction {
@@ -285,8 +324,8 @@ internal class SkydiveCommands(
                     ScreenCommand.Inspect
                 }
 
-                "computer.confirm.cancel" -> {
-                    ScreenCommand.Move
+                CONFIRM_CANCEL -> {
+                    ScreenCommand.ConfirmCancel(confirmCancelTarget())
                 }
 
                 "computer.stop" -> {
@@ -297,11 +336,8 @@ internal class SkydiveCommands(
                     ScreenCommand.Hangup
                 }
 
-                "computer.confirm" -> {
-                    throw SkydiveFailure(
-                        "Skydive asked for confirmation before continuing. Freefall cannot relay that yet, so the session stopped. " +
-                            "Check the phone.",
-                    )
+                CONFIRM -> {
+                    ScreenCommand.Confirm(actionConfirmation())
                 }
 
                 else -> {

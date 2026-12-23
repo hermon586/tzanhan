@@ -49,6 +49,13 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
+@SuppressLint("DiscouragedApi", "InternalInsetResource")
+internal fun statusBarHeightPx(context: Context): Int {
+    val resources = context.resources
+    val id = resources.getIdentifier("status_bar_height", "dimen", "android")
+    return if (id > 0) resources.getDimensionPixelSize(id) else 0
+}
+
 internal enum class HudTone {
     LISTENING,
     ACTING,
@@ -173,6 +180,14 @@ internal class FreefallHudOverlay(
         }
 
     val isVisible: Boolean get() = root != null
+
+    /** Actual screen coordinates, independent of start gravity and layout direction. */
+    fun captureBounds(): Rect? {
+        val view = root?.takeIf { it.isShown && it.isLaidOut } ?: return null
+        val xy = IntArray(2)
+        view.getLocationOnScreen(xy)
+        return Rect(xy[0], xy[1], xy[0] + view.width, xy[1] + view.height)
+    }
 
     fun currentBounds(): Rect? {
         val v = root ?: return null
@@ -1236,8 +1251,7 @@ internal class FreefallHudOverlay(
         val orientation = windowContext.resources.configuration.orientation
         if (orientation == cachedInsetOrientation) return
         cachedInsetOrientation = orientation
-        val statusId = windowContext.resources.getIdentifier("status_bar_height", "dimen", "android")
-        cachedStatusBarHeight = if (statusId > 0) windowContext.resources.getDimensionPixelSize(statusId) else dp(28)
+        cachedStatusBarHeight = statusBarHeightPx(windowContext).takeIf { it > 0 } ?: dp(28)
         val navId = windowContext.resources.getIdentifier("navigation_bar_height", "dimen", "android")
         cachedNavBarHeight = if (navId > 0) windowContext.resources.getDimensionPixelSize(navId) else dp(24)
     }

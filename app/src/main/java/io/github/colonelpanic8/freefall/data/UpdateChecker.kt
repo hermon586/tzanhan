@@ -29,12 +29,14 @@ data class AvailableUpdate(
 internal object UpdateLogic {
     private const val ALLOWED_RELEASES_PREFIX = "https://github.com/hermon586/tzanhan/releases/"
     private const val ALLOWED_DOWNLOAD_PREFIX = "https://github.com/hermon586/tzanhan/releases/download/"
+    private val STABLE_TAG = Regex("""[vV]?[0-9]+\.[0-9]+\.[0-9]+""")
     private val json = Json { ignoreUnknownKeys = true }
 
     fun isNewerVersion(
         candidate: String,
         current: String,
     ): Boolean {
+        if (!STABLE_TAG.matches(candidate)) return false
         val candParts = parseVersionParts(candidate)
         val currParts = parseVersionParts(current)
         if (candParts.isEmpty() || currParts.isEmpty()) return false
@@ -44,7 +46,7 @@ internal object UpdateLogic {
             val cur = currParts.getOrElse(i) { 0 }
             if (c != cur) return c > cur
         }
-        return false
+        return '-' in current && !current.endsWith("-debug")
     }
 
     fun parseReleaseJson(
@@ -96,7 +98,7 @@ internal object UpdateLogic {
                 .substringBefore('-')
                 .substringBefore('+')
         if (core.isEmpty()) return emptyList()
-        return core.split('.').mapNotNull { it.toIntOrNull() }
+        return core.split('.').map { it.toIntOrNull() ?: return emptyList() }
     }
 }
 

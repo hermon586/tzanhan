@@ -6,5 +6,5 @@
     <string name="hud_rest_as">מצב מנוחה</string>
     <string name="hud_all_settings">כל ההגדרות בצנחן</string>
     <string name="accessibility_service_label">שליטה מובנית במסך (צנחן)</string>
-    <string name="accessibility_service_description">מאפשר לצנחן לצלם את המסך ולבצע לחיצות, החלקות והקלדה בעברית בלי צורך ב-Shizuku או באפליקציות חיצוניות.</string>
+    <string name="accessibility_service_description">מאפשר לצנחן לצלם את המסך ולבצע לחיצות, החלקות והקלדה בעברית בלי צורך ב-Shizuku. אם תפעילו את קיצור העצירה, צנחן יזהה לחיצה כפולה על הנמכת העוצמה בזמן סשן.</string>
 </resources>

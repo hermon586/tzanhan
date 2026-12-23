@@ -77,7 +77,7 @@ jobs:
             NAME="${REF_NAME#v}"
             CODE="$(git rev-list --count HEAD)"
           fi
-          if ! [[ "$NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+          if ! [[ "$NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$ ]]; then
             echo "Invalid version_name: $NAME" >&2
             exit 1
           fi
@@ -107,11 +107,22 @@ jobs:
           ./gradlew assembleRelease --no-daemon
           cp app/build/outputs/apk/release/app-release.apk "tzanhan-${TZANHAN_VERSION_NAME}.apk"
 
+      - name: Verify APK and published signing certificate
+        env:
+          APK: tzanhan-${{ steps.ver.outputs.name }}.apk
+        run: |
+          signer="$ANDROID_HOME/build-tools/37.0.0/apksigner"
+          "$signer" verify --print-certs "$APK" > "$RUNNER_TEMP/signer.txt"
+          expected="$(grep -E '^[0-9a-f]{64}$' README.md)"
+          [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$(sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' "$RUNNER_TEMP/signer.txt")" == "$expected" ]]
+
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: tzanhan-${{ steps.ver.outputs.name }}.apk
+          prerelease: ${{ contains(steps.ver.outputs.name, '-') }}
           generate_release_notes: true
 
       - name: Upload workflow artifact

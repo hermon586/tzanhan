@@ -354,8 +354,10 @@ internal class AssistantCard(
             renderSetupNotice(message)
             return
         }
-        if (state.active && state.assistantMode && state.phase == SessionPhase.CONNECTING) awaitingReady = true
-        if (awaitingReady && state.active && state.phase == SessionPhase.LISTENING && !state.micMuted && state.micIssue == null) {
+        if (state.active && state.assistantMode && state.phase == SessionPhase.CONNECTING && !state.earlyListening) awaitingReady = true
+        if (awaitingReady && state.active && (state.earlyListening || state.phase == SessionPhase.LISTENING) && !state.micMuted &&
+            state.micIssue == null
+        ) {
             awaitingReady = false
             titleView?.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
         }
@@ -367,6 +369,7 @@ internal class AssistantCard(
             }
         statusDot?.setColor(
             when {
+                state.earlyListening -> cardColors.primary
                 !state.active || state.phase == SessionPhase.CONNECTING -> cardColors.outline
                 state.micIssue != null || state.micMuted -> cardColors.tertiary
                 else -> cardColors.primary
@@ -375,6 +378,7 @@ internal class AssistantCard(
         titleView?.text =
             when {
                 !state.active -> "צנחן נעצר"
+                state.earlyListening -> "מקשיב · מתחבר ל־Skydive"
                 state.phase == SessionPhase.CONNECTING -> "מתחבר$suffix"
                 state.speaking -> "מדבר$suffix"
                 state.phase == SessionPhase.ACTING -> "פועל$suffix"

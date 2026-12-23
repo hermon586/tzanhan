@@ -1,6 +1,7 @@
 package io.github.colonelpanic8.freefall.control
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -11,6 +12,7 @@ import android.graphics.Bitmap
 import android.graphics.Path
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.Display
@@ -18,6 +20,8 @@ import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.annotation.RequiresApi
+import io.github.colonelpanic8.freefall.FreefallApplication
+import io.github.colonelpanic8.freefall.skydive.GestureInterrupted
 import io.github.colonelpanic8.freefall.skydive.ScreenFrame
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
@@ -106,19 +110,59 @@ internal object AccessibilityTextLogic {
     }
 }
 
+internal class DoubleVolumePress {
+    private var previous: Long? = null
+
+    fun press(
+        time: Long,
+        repeated: Boolean,
+    ): Boolean {
+        val last = previous
+        val triggered = !repeated && last != null && time - last in 1L..400L
+        previous = if (repeated || triggered) null else time
+        return triggered
+    }
+}
+
 class FreefallAccessibilityService : AccessibilityService() {
+    private var volumePress: DoubleVolumePress? = null
+    internal val touch = MainScreenTouch(System.currentTimeMillis() - SystemClock.elapsedRealtime())
+
+    internal fun listenForVolumeShortcut(enabled: Boolean) {
+        if ((volumePress != null) == enabled) return
+        val info = serviceInfo ?: return
+        val flag = AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+        info.flags = if (enabled) info.flags or flag else info.flags and flag.inv()
+        volumePress = if (enabled) DoubleVolumePress() else null
+        serviceInfo = info
+    }
+
+    override fun onKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && event.action == KeyEvent.ACTION_DOWN &&
+            volumePress?.press(event.eventTime, event.repeatCount != 0) == true
+        ) {
+            (application as FreefallApplication).controller.interruptCurrentOutput()
+        }
+        return false
+    }
+
     private val captureMutex = Mutex()
     private val screenshotExecutor = Dispatchers.Default.asExecutor()
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        volumePress = null
         instance = this
         mutableConnected.value = true
         Log.i(TAG, "Built-in accessibility service connected")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Commands and screenshots are driven on demand by the active Skydive session.
+        if (event == null || (Build.VERSION.SDK_INT >= 33 && event.displayId > Display.DEFAULT_DISPLAY)) return
+        val type = event.eventType
+        if (type != AccessibilityEvent.TYPE_TOUCH_INTERACTION_START && type != AccessibilityEvent.TYPE_TOUCH_INTERACTION_END) return
+        val now = SystemClock.elapsedRealtime()
+        if (type == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START) touch.started(now) else touch.ended(now)
     }
 
     override fun onInterrupt() {
@@ -372,9 +416,13 @@ class FreefallAccessibilityService : AccessibilityService() {
                     true
                 }
 
+                acceptedBySystem && completed == false -> {
+                    throw GestureInterrupted()
+                }
+
                 acceptedBySystem -> {
                     throw PortalCommandFailure(
-                        "המחווה בוטלה או חרגה מזמן ההמתנה לאחר שכבר החלה.",
+                        "המחווה חרגה מזמן ההמתנה לאחר שכבר החלה.",
                         dispatched = true,
                         recoverable = false,
                     )

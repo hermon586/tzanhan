@@ -101,6 +101,7 @@ class MainActivity : ComponentActivity() {
             val settings by controller.settings.state.collectAsState()
             val memoryEntries by controller.memoryStore.entries.collectAsState()
             val session by controller.sessionState.collectAsState()
+            val confirmation by controller.confirmation.collectAsState()
             val account by controller.account.collectAsState()
             val signInState by controller.signInState.collectAsState()
             val screenControl by controller.screenControl.collectAsState()
@@ -189,6 +190,7 @@ class MainActivity : ComponentActivity() {
                     microphoneGranted = microphoneGranted,
                     defaultAssistant = defaultAssistant,
                     onTtsModeChange = controller.settings::setTtsMode,
+                    onVolumeInterruptChange = controller.settings::setVolumeInterrupt,
                     onAssistantRetriggerInterruptChange = controller.settings::setAssistantRetriggerInterrupt,
                     onCustomInstructionsChange = controller.settings::setCustomInstructions,
                     onRememberMemory = { k, v -> controller.memoryStore.remember(k, v) },
@@ -234,6 +236,11 @@ class MainActivity : ComponentActivity() {
                     onEndSession = controller::endSession,
                     onDismissError = controller::clearErrorBanner,
                 )
+                confirmation?.let { prompt ->
+                    prompt.InApp {
+                        if (!session.virtualDisplay || prompt.request.returnsToMainScreen) returnToSharedApp()
+                    }
+                }
             }
         }
     }

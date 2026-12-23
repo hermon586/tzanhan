@@ -15,6 +15,18 @@ class AssistantCueTrackerTest {
     }
 
     @Test
+    fun earlyAssistantAudioSignalsOnceEvenOnTheMainDisplay() {
+        val launch = starting.copy(assistantMode = false, fromAssistant = true)
+        val ready = launch.copy(earlyListening = true)
+        val connected = launch.copy(lifecycle = SessionLifecycle.RUNNING)
+        assertEquals(
+            listOf(null, AssistantCue.START, null, null, AssistantCue.STOP),
+            cues(launch, ready, ready, connected, SessionUiState()),
+        )
+        assertEquals(listOf(null, null), cues(launch, ready.copy(micMuted = true)))
+    }
+
+    @Test
     fun `tracks assistant start and stop cues across reconnects, failures, and screen share`() {
         assertEquals(
             listOf(null, AssistantCue.START, null, null, AssistantCue.STOP, null),

@@ -71,7 +71,7 @@ object SkydivePrompts {
         "Fast local Android shortcuts (send as one computer.text action without focusing a text field or pressing Enter):\n" +
             "@ff navigate <destination> = start navigation immediately in Waze (or Maps)\n" +
             "@ff whatsapp <contact name or phone> | <message> = resolve contact and open WhatsApp chat " +
-            "with text pre-filled (then tap Send)\n" +
+            "with text pre-filled\n" +
             "@ff call <contact name or phone> = resolve contact and call them directly\n" +
             "@ff timer <minutes> [label] = set a countdown timer (e.g. `@ff timer 10 pasta` or `@ff timer 30s`)\n" +
             "@ff alarm <HH:MM> [label] = set an alarm (24h format, e.g. `@ff alarm 07:30`)\n" +
@@ -83,7 +83,7 @@ object SkydivePrompts {
 
     const val LIVE_LANGUAGE_AND_MESSAGING =
         "Reply in the same language the user uses (reply in Hebrew when the user speaks or writes Hebrew). " +
-            "In messaging apps like WhatsApp, tap the on-screen Send button rather than relying on Enter."
+            "If asked for a draft, leave it unsent. If asked to send, tap the on-screen Send button instead of relying on Enter."
 
     const val LIVE_TTS_REPLIES =
         "When the phone is locked or spoken replies are enabled, Freefall reads your text1 replies " +
@@ -98,7 +98,7 @@ object SkydivePrompts {
             "`@ff background ` so you continue it immediately after switching."
 
     const val LIVE_SWITCH_TO_SCREEN =
-        "You can return to the user's visible main screen at any time by sending `@ff screen` " +
+        "You can request the user's approval to return to their visible main screen by sending `@ff screen` " +
             "or `@ff screen <remaining task>` in one computer.text action (do not tap a text field " +
             "or press Enter) whenever the user asks you to come back to their screen, look at what " +
             "they have open, or draw/point something out on their screen."

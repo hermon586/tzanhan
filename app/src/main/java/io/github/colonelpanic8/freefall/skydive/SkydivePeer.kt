@@ -95,8 +95,13 @@ internal class IceGathering {
         } != null
 }
 
+/**
+ * One Skydive WebRTC connection. With [holdRecording], native recording stays off until the data
+ * channel is open and `session.created` arrived, so audio queued during startup is not consumed early.
+ */
 internal class SkydivePeer(
     private val factory: PeerConnectionFactory,
+    private val holdRecording: Boolean = false,
 ) : Closeable {
     private val gathering = IceGathering()
     private val opened = CompletableDeferred<Unit>()
@@ -111,6 +116,13 @@ internal class SkydivePeer(
 
     @Volatile var mediaStats: SkydiveMediaStats? = null
         private set
+
+    @Volatile private var sessionCreated = false
+
+    private var recording = true
+
+    /** True once the channel is open and Skydive confirmed the session. */
+    val ready get() = connected && sessionCreated && !closed.get()
 
     fun sampleMedia() {
         if (connected && !closed.get()) {
@@ -209,6 +221,10 @@ internal class SkydivePeer(
         budget: StartupBudget,
     ) {
         connection.setAudioPlayout(false)
+        if (holdRecording) {
+            recording = false
+            connection.setAudioRecording(false)
+        }
         listen(false)
         connection.addTransceiver(audio)
         val video =
@@ -266,9 +282,18 @@ internal class SkydivePeer(
                     if (!created.isCompleted) {
                         val event = runCatching { Json.parseToJsonElement(message) as? JsonObject }.getOrNull()
                         when ((event?.get("type") as? JsonPrimitive)?.content) {
-                            "session.created" -> created.complete(Unit)
-                            "error" -> disconnected(SkydiveFailure("Skydive rejected the session during startup."))
-                            "session.closed" -> disconnected(SkydiveFailure("Skydive closed the session during startup."))
+                            "session.created" -> {
+                                sessionCreated = true
+                                created.complete(Unit)
+                            }
+
+                            "error" -> {
+                                disconnected(SkydiveFailure("Skydive rejected the session during startup."))
+                            }
+
+                            "session.closed" -> {
+                                disconnected(SkydiveFailure("Skydive closed the session during startup."))
+                            }
                         }
                     }
                     events.trySend(message)
@@ -301,7 +326,23 @@ internal class SkydivePeer(
     }
 
     fun listen(enabled: Boolean) {
-        if (!closed.get()) audio.setEnabled(enabled)
+        synchronized(audio) {
+            if (closed.get()) return
+            if (!holdRecording) {
+                audio.setEnabled(enabled && ready)
+                return
+            }
+            if (enabled && ready) {
+                // Enable recording before the track so either unmute path initializes the recorder.
+                if (!recording) connection.setAudioRecording(true)
+                recording = true
+                audio.setEnabled(true)
+            } else {
+                audio.setEnabled(false)
+                if (recording) connection.setAudioRecording(false)
+                recording = false
+            }
+        }
     }
 
     fun frame(frame: VideoFrame) {
@@ -321,12 +362,15 @@ internal class SkydivePeer(
         }
         events.close()
         source.capturerObserver.onCapturerStopped()
-        connection.close()
-        connection.dispose()
-        track.dispose()
-        source.dispose()
-        audio.dispose()
-        audioSource.dispose()
+        // Serialize final muting and disposal of the audio track.
+        synchronized(audio) {
+            connection.close()
+            connection.dispose()
+            track.dispose()
+            source.dispose()
+            audio.dispose()
+            audioSource.dispose()
+        }
     }
 
     private companion object {

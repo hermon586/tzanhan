@@ -290,4 +290,23 @@ class SkydiveCommandsTest {
         )
         assertTrue(runCatching { portalCommands.parse(textJson("@ff zoom in")) }.exceptionOrNull() is SkydiveRejected)
     }
+
+    @Test
+    fun `confirm requests use upstream title, detail, and cancel target fallbacks`() {
+        assertEquals(
+            ScreenCommand.Confirm(ActionConfirmation("Pay now?", "Card ending 42\nTotal 20")),
+            parse("""{"type":"computer.confirm","title":" Pay   now? ","description":"Card  ending 42\n\n Total 20"}"""),
+        )
+        assertEquals(
+            ScreenCommand.Confirm(ActionConfirmation("Submit order?", null)),
+            parse("""{"type":"computer.confirm","message":"Submit order?"}"""),
+        )
+        assertTrue(runCatching { parse("""{"type":"computer.confirm","title":" "}""") }.exceptionOrNull() is SkydiveRejected)
+        assertEquals(ScreenCommand.ConfirmCancel(null), parse("""{"type":"computer.confirm.cancel"}"""))
+        assertEquals(ScreenCommand.ConfirmCancel("c1"), parse("""{"type":"computer.confirm.cancel","confirm_id":" c1 "}"""))
+        assertEquals(
+            ScreenCommand.ConfirmCancel(null),
+            parse("""{"type":"computer.confirm.cancel","target_command_id":" ","confirm_id":"c1"}"""),
+        )
+    }
 }

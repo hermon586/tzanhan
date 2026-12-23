@@ -3,8 +3,28 @@ package io.github.colonelpanic8.freefall.assistant
 import android.content.Intent
 import android.service.voice.VoiceInteractionService
 import android.util.Log
+import io.github.colonelpanic8.freefall.FreefallApplication
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 class FreefallVoiceInteractionService : VoiceInteractionService() {
+    private val warmup = CoroutineScope(Dispatchers.Default)
+
+    override fun onReady() {
+        super.onReady()
+        warmup.launch {
+            runCatching { (application as FreefallApplication).webRtcFactory.warmUp() }
+                .onFailure { Log.w("FreefallAssistant", "WebRTC warmup unavailable") }
+        }
+    }
+
+    override fun onDestroy() {
+        warmup.cancel()
+        super.onDestroy()
+    }
+
     override fun onLaunchVoiceAssistFromKeyguard() {
         try {
             startActivity(

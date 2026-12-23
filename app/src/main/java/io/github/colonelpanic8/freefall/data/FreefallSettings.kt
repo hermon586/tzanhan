@@ -36,6 +36,7 @@ data class SettingsSnapshot(
     val shareNotificationSummary: Boolean = false,
     val ttsMode: TtsMode = TtsMode.LOCKED,
     val assistantRetriggerInterrupt: Boolean = true,
+    val volumeInterrupt: Boolean = false,
     val customInstructions: String = "",
     val portalPort: Int = 8080,
     val hasPortalToken: Boolean = false,
@@ -111,6 +112,11 @@ class FreefallSettings(
         if (mutable.value.ttsMode == mode) return
         prefs.edit { putString(KEY_TTS_MODE, mode.name) }
         mutable.value = mutable.value.copy(ttsMode = mode)
+    }
+
+    fun setVolumeInterrupt(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_VOLUME_INTERRUPT, enabled) }
+        mutable.value = mutable.value.copy(volumeInterrupt = enabled)
     }
 
     fun setAssistantRetriggerInterrupt(enabled: Boolean) {
@@ -272,6 +278,7 @@ class FreefallSettings(
                 allowLockedAssistant = access.getBoolean(KEY_LOCKED_ASSISTANT, false),
                 shareNotificationSummary = access.getBoolean(KEY_NOTIFICATION_SUMMARY, false),
                 ttsMode = tts,
+                volumeInterrupt = prefs.getBoolean(KEY_VOLUME_INTERRUPT, false),
                 assistantRetriggerInterrupt = prefs.getBoolean(KEY_ASSISTANT_RETRIGGER_INTERRUPT, true),
                 customInstructions =
                     access.getString(KEY_CUSTOM_INSTRUCTIONS, null)
@@ -331,6 +338,7 @@ class FreefallSettings(
         private const val KEY_LOCKED_ASSISTANT = "allow_locked_assistant"
         private const val KEY_NOTIFICATION_SUMMARY = "share_notification_summary"
         private const val KEY_TTS_MODE = "tts_mode"
+        private const val KEY_VOLUME_INTERRUPT = "volume_interrupt"
         private const val KEY_ASSISTANT_RETRIGGER_INTERRUPT = "assistant_retrigger_interrupt"
         private const val KEY_CUSTOM_INSTRUCTIONS = "custom_instructions"
         private const val MAX_CUSTOM_INSTRUCTIONS = 1000
