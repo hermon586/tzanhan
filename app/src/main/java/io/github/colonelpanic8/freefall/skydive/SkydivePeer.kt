@@ -34,6 +34,11 @@ internal data class SkydiveMediaStats(
     val sentFrames: Long?,
     val sentAudioPackets: Long?,
     val hasAudioSignal: Boolean?,
+    val framesEncoded: Long? = null,
+    val keyFramesEncoded: Long? = null,
+    val bytesSent: Long? = null,
+    val pliCount: Long? = null,
+    val firCount: Long? = null,
 ) {
     fun problem(
         listening: Boolean,
@@ -62,7 +67,16 @@ internal data class SkydiveMediaStats(
                 items.firstNotNullOfOrNull {
                     if (it.type == "media-source" && it.members["kind"] == "audio") it.members["totalAudioEnergy"] as? Number else null
                 }
-            return SkydiveMediaStats(count("video", "framesSent"), count("audio", "packetsSent"), energy?.let { it.toDouble() > 0 })
+            return SkydiveMediaStats(
+                sentFrames = count("video", "framesSent"),
+                sentAudioPackets = count("audio", "packetsSent"),
+                hasAudioSignal = energy?.let { it.toDouble() > 0 },
+                framesEncoded = count("video", "framesEncoded"),
+                keyFramesEncoded = count("video", "keyFramesEncoded"),
+                bytesSent = count("video", "bytesSent"),
+                pliCount = count("video", "pliCount"),
+                firCount = count("video", "firCount"),
+            )
         }
     }
 }
@@ -117,6 +131,9 @@ internal class SkydivePeer(
     @Volatile var mediaStats: SkydiveMediaStats? = null
         private set
 
+    @Volatile var mediaStatsGeneration: Long = 0L
+        private set
+
     @Volatile private var sessionCreated = false
 
     private var recording = true
@@ -126,7 +143,10 @@ internal class SkydivePeer(
 
     fun sampleMedia() {
         if (connected && !closed.get()) {
-            connection.getStats { report -> mediaStats = SkydiveMediaStats.from(report) }
+            connection.getStats { report ->
+                mediaStats = SkydiveMediaStats.from(report)
+                mediaStatsGeneration++
+            }
         }
     }
 

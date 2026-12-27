@@ -18,6 +18,60 @@ class FreefallApplication :
     /** Null while Freefall's MainActivity is visible; epoch ms once user leaves Freefall. */
     val backgroundSince = MutableStateFlow<Long?>(0L)
 
+    private val backgroundLock = Any()
+    private var mainActivityStarted = false
+    private var dictatingInMain = false
+
+    fun onMainActivityStarted() {
+        synchronized(backgroundLock) {
+            mainActivityStarted = true
+            dictatingInMain = false
+            backgroundSince.value = null
+        }
+    }
+
+    fun onMainActivityDictationStarted() {
+        synchronized(backgroundLock) {
+            dictatingInMain = true
+        }
+    }
+
+    fun onMainActivityDictationEnded() {
+        synchronized(backgroundLock) {
+            dictatingInMain = false
+            if (!mainActivityStarted && backgroundSince.value == null) {
+                backgroundSince.value = System.currentTimeMillis()
+            }
+        }
+    }
+
+    fun onMainActivityStopped() {
+        synchronized(backgroundLock) {
+            mainActivityStarted = false
+            if (!dictatingInMain) {
+                backgroundSince.value = System.currentTimeMillis()
+            }
+        }
+    }
+
+    fun onMainActivityDestroyed(changingConfigurations: Boolean) {
+        synchronized(backgroundLock) {
+            mainActivityStarted = false
+            dictatingInMain = false
+            if (!changingConfigurations && backgroundSince.value == null) {
+                backgroundSince.value = System.currentTimeMillis()
+            }
+        }
+    }
+
+    fun recoverBackgroundIfNotStarted() {
+        synchronized(backgroundLock) {
+            if (!mainActivityStarted && !dictatingInMain && backgroundSince.value == null) {
+                backgroundSince.value = System.currentTimeMillis()
+            }
+        }
+    }
+
     val settings by lazy { FreefallSettings(this) }
     val memoryStore by lazy { FreefallMemoryStore(this) }
     val accountStore by lazy { ChatGptAccountStore(this) }
@@ -40,6 +94,7 @@ class FreefallApplication :
             shizukuHost = shizukuHost,
             webRtcFactory = webRtcFactory,
             backgroundSince = backgroundSince,
+            recoverBackgroundIfNotStarted = ::recoverBackgroundIfNotStarted,
         )
     }
 

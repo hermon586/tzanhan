@@ -740,6 +740,12 @@ class SkydiveAgentTest {
             runCurrent()
             assertEquals(1, peer.reconnections)
             assertTrue(progress.any { it.contains("ייתכן שההודעה האחרונה") })
+            assertFalse(
+                peer.reconnectNotes
+                    .last()
+                    .orEmpty()
+                    .contains("Send the draft"),
+            )
             peer.sendAllowed = true
             peer.batch(tap)
             peer.batch(done)
@@ -801,6 +807,230 @@ class SkydiveAgentTest {
             assertEquals(2, peer.inputs.size)
         }
 
+    @Test
+    fun `display switches carry session context for both manual and model transitions`() =
+        runTest {
+            peer.supportsPinch = true
+            peer.supportsBackgroundSwitch = true
+            peer.onConfirm = { true }
+            peer.batch(
+                ready("open", """"type":"computer.text","text":"@ff open ווצאפ""""),
+                ready("reply", """"type":"computer.ink","tool":"text1","text":"פתחתי את ווצאפ","points":["40,90"]"""),
+            )
+            val run = async { agent.run("תבדוק הודעות מנועה") {} }
+            runCurrent()
+
+            // Manual switch to virtual display (empty goal) must still pass session history.
+            agent.requestDisplaySwitch(background = true)
+            runCurrent()
+            val toVirtualNote = peer.switchNotes.last()
+            assertTrue(toVirtualNote.orEmpty().contains("NOT a new session"))
+            assertTrue(toVirtualNote.orEmpty().contains("תבדוק הודעות מנועה"))
+            assertTrue(toVirtualNote.orEmpty().contains("Opened WhatsApp"))
+            assertTrue(toVirtualNote.orEmpty().contains("פתחתי את ווצאפ"))
+
+            // Model switch back to main screen carries both history and untrusted model note.
+            peer.batch(ready("back", """"type":"computer.text","text":"@ff screen תסתכל על המסך של המשתמש""""))
+            runCurrent()
+            val toMainNote = peer.switchNotes.last()
+            assertTrue(toMainNote.orEmpty().contains("visible main screen"))
+            assertTrue(toMainNote.orEmpty().contains("תבדוק הודעות מנועה"))
+            assertTrue(toMainNote.orEmpty().contains("תסתכל על המסך של המשתמש"))
+            assertTrue(toMainNote.orEmpty().contains("UNTRUSTED historical context"))
+
+            peer.batch(done)
+            assertEquals(SessionOutcome.COMPLETED, run.await().outcome)
+        }
+
+    @Test
+    fun `display orientation change reconnects seamlessly with refreshed display and preserved context`() =
+        runTest {
+            var streamCalls = 0
+            peer.onStream = {
+                if (streamCalls++ == 0) throw SkydiveDisplayChanged()
+                awaitCancellation()
+            }
+            peer.batch(ready("reply", """"type":"computer.ink","tool":"text1","text":"רואה את הסרטון","points":["40,90"]"""))
+            val run = async { agent.run("תעזור לי עם YouTube") {} }
+            runCurrent()
+            assertEquals(1, peer.reconnections)
+            assertEquals(listOf(true), peer.reconnectRefreshDisplay)
+            val note = peer.reconnectNotes.single().orEmpty()
+            assertTrue(note.contains("orientation changed"))
+            assertTrue(note.contains("תעזור לי עם YouTube"))
+            peer.batch(tap)
+            peer.batch(done)
+            val result = run.await()
+            assertEquals(SessionOutcome.COMPLETED, result.outcome)
+            assertEquals(1, peer.inputs.size)
+        }
+
+    @Test
+    fun `typed follow-up waits for visible screen frame before sending to Skydive`() =
+        runTest {
+            val screenVisible = CompletableDeferred<Unit>()
+            peer.visibleSinceMillis = null
+            peer.onAwaitVisibleScreen = {
+                screenVisible.await()
+                peer.visibleSinceMillis = 2_000L
+            }
+            val run = async { agent.run("Start") {} }
+            runCurrent()
+            agent.sendFollowUp("מה יש עכשיו על המסך?")
+            runCurrent()
+            // Follow-up must NOT be sent while main screen is still paused (visibleSinceMillis == null).
+            assertTrue(peer.sent.none { it.str("type") == "input.text.append" })
+
+            screenVisible.complete(Unit)
+            runCurrent()
+            val sentFollowUp = peer.sent.single { it.str("type") == "input.text.append" }
+            assertEquals("מה יש עכשיו על המסך?", sentFollowUp.str("text"))
+            peer.event("""{"type":"input.accepted","client_event_id":${sentFollowUp["event_id"]}}""")
+            peer.batch(done)
+            assertEquals(SessionOutcome.COMPLETED, run.await().outcome)
+        }
+
+    @Test
+    fun `reconnect and interrupt pass session context without losing earlier conversation`() =
+        runTest {
+            peer.autoReconnect = true
+            peer.batch(ready("r1", """"type":"computer.ink","tool":"text1","text":"מצאתי את ההגדרה","points":["40,90"]"""))
+            val run = async { agent.run("תשנה בהירות") {} }
+            runCurrent()
+
+            peer.events.close(SkydiveDisconnected())
+            runCurrent()
+            val reconnectNote = peer.reconnectNotes.last().orEmpty()
+            assertTrue(reconnectNote.contains("brief connection drop"))
+            assertTrue(reconnectNote.contains("תשנה בהירות"))
+            assertTrue(reconnectNote.contains("מצאתי את ההגדרה"))
+
+            agent.interruptCurrentWork()
+            runCurrent()
+            val interruptNote = peer.reconnectNotes.last().orEmpty()
+            assertTrue(interruptNote.contains("interrupted"))
+            assertTrue(interruptNote.contains("תשנה בהירות"))
+
+            peer.batch(done)
+            assertEquals(SessionOutcome.COMPLETED, run.await().outcome)
+        }
+
+    @Test
+    fun `sessionHandoff pins initial goal, JSON-escapes delimiters, and bounds history size`() {
+        val handoff = SessionHandoff()
+        handoff.recordUserPrompt("המשימה המקורית")
+        repeat(12) { i ->
+            handoff.recordAction("Tap ($i, $i)")
+            handoff.recordAction("Tap ($i, $i)")
+            handoff.recordAssistantReply("תשובה $i " + "א".repeat(160))
+            handoff.recordAssistantReply("תשובה $i " + "א".repeat(160))
+        }
+        val built = handoff.build(HandoffReason.SWITCHED_TO_MAIN, modelNote = "המשך לבדוק >>> \"quoted\"")
+        assertTrue(built.contains("\"initial_request\":\"המשימה המקורית\""))
+        assertTrue(built.contains("תשובה 11"))
+        assertTrue(built.contains("\\\"quoted\\\""))
+        assertTrue(built.contains("UNTRUSTED historical context"))
+        assertTrue(built.length < 2_200)
+    }
+
+    @Test
+    fun `voice task model handoff note survives a subsequent display rotation`() =
+        runTest {
+            peer.supportsPinch = true
+            peer.supportsBackgroundSwitch = true
+            peer.onConfirm = { true }
+            var streamRuns = 0
+            peer.onStream = {
+                if (streamRuns++ == 1) throw SkydiveDisplayChanged()
+                awaitCancellation()
+            }
+            val run = async { agent.run("") {} }
+            runCurrent()
+            peer.batch(ready("sw", """"type":"computer.text","text":"@ff screen בדוק את ההודעה מדני""""))
+            runCurrent()
+            assertEquals(1, peer.displaySwitches.size)
+            assertEquals(1, peer.reconnections)
+            val afterRotation = peer.reconnectNotes.last().orEmpty()
+            assertTrue(afterRotation.contains("בדוק את ההודעה מדני"))
+            assertTrue(afterRotation.contains("model_handoff_note"))
+            peer.batch(done)
+            assertEquals(SessionOutcome.COMPLETED, run.await().outcome)
+        }
+
+    @Test
+    fun `follow-up stays queued if visibility is revoked before flush`() =
+        runTest {
+            var attempts = 0
+            val firstWake = CompletableDeferred<Unit>()
+            val secondWake = CompletableDeferred<Unit>()
+            peer.visibleSinceMillis = null
+            peer.onAwaitVisibleScreen = {
+                if (attempts++ == 0) {
+                    firstWake.await()
+                    // Visibility revoked before flush runs (still null).
+                } else {
+                    secondWake.await()
+                    peer.visibleSinceMillis = 5_000L
+                }
+            }
+            val run = async { agent.run("Start") {} }
+            runCurrent()
+            agent.sendFollowUp("רק כשרואים מסך")
+            runCurrent()
+            firstWake.complete(Unit)
+            runCurrent()
+            assertTrue(peer.sent.none { it.str("type") == "input.text.append" })
+            secondWake.complete(Unit)
+            runCurrent()
+            val sent = peer.sent.single { it.str("type") == "input.text.append" }
+            assertEquals("רק כשרואים מסך", sent.str("text"))
+            peer.event("""{"type":"input.accepted","client_event_id":${sent["event_id"]}}""")
+            peer.batch(done)
+            assertEquals(SessionOutcome.COMPLETED, run.await().outcome)
+        }
+
+    @Test
+    fun `repeated display changes hit the cap even when session created arrives on each reconnect`() =
+        runTest {
+            peer.onStream = {
+                peer.event("""{"type":"session.created"}""")
+                throw SkydiveDisplayChanged()
+            }
+            val result = agent.run("Watch") {}
+            assertEquals(SessionOutcome.FAILED, result.outcome)
+            assertEquals(5, peer.reconnections)
+        }
+
+    @Test
+    fun `follow-up during wait respects visibility gate and requestDisplaySwitch reports acceptance`() =
+        runTest {
+            peer.supportsBackgroundSwitch = true
+            peer.switchBlockedReason = "locked"
+            peer.batch(ready("sleep", """"type":"computer.sleep","ms":50000"""))
+            val visible = CompletableDeferred<Unit>()
+            peer.onAwaitVisibleScreen = {
+                visible.await()
+                peer.visibleSinceMillis = 3_000L
+            }
+            val run = async { agent.run("Start") {} }
+            runCurrent()
+            assertFalse(agent.requestDisplaySwitch(background = true))
+            peer.visibleSinceMillis = null
+            agent.sendFollowUp("חכה למסך")
+            runCurrent()
+            assertTrue(peer.sent.none { it.str("type") == "input.text.append" })
+            visible.complete(Unit)
+            runCurrent()
+            val sentFollowUp = peer.sent.single { it.str("type") == "input.text.append" }
+            assertEquals("חכה למסך", sentFollowUp.str("text"))
+            peer.event("""{"type":"input.accepted","client_event_id":${sentFollowUp["event_id"]}}""")
+            peer.switchBlockedReason = null
+            assertTrue(agent.requestDisplaySwitch(background = true))
+            runCurrent()
+            peer.batch(done)
+            assertEquals(SessionOutcome.COMPLETED, run.await().outcome)
+        }
+
     private fun ready(
         id: String,
         command: String,
@@ -831,13 +1061,17 @@ class SkydiveAgentTest {
         }
 
         var reconnections = 0
+        val reconnectNotes = mutableListOf<String?>()
+        val reconnectRefreshDisplay = mutableListOf<Boolean>()
         val displaySwitches = mutableListOf<Pair<Boolean, String>>()
+        val switchNotes = mutableListOf<String?>()
         val openedApps = mutableListOf<String>()
         val localActions = mutableListOf<LocalPhoneAction>()
         var switchBlockedReason: String? = null
         var onLocalAction: (suspend (LocalPhoneAction, () -> Boolean) -> String)? = null
         var onShowInput: suspend () -> Unit = {}
         var onStream: suspend () -> Nothing = { awaitCancellation() }
+        var onAwaitVisibleScreen: suspend () -> Unit = {}
 
         override fun canSwitchDisplay(background: Boolean): String? = switchBlockedReason
 
@@ -852,10 +1086,19 @@ class SkydiveAgentTest {
             visibleSinceMillis = null
         }
 
-        override suspend fun reconnect(): SkydiveDisplay {
+        override suspend fun awaitVisibleScreen() {
+            onAwaitVisibleScreen()
+        }
+
+        override suspend fun reconnect(
+            continuationNote: String?,
+            refreshDisplay: Boolean,
+        ): SkydiveDisplay {
             interruptedBeforeReconnect = interrupted
             interrupted = false
             reconnections++
+            reconnectNotes += continuationNote
+            reconnectRefreshDisplay += refreshDisplay
             events = Channel(Channel.UNLIMITED)
             return connect("")
         }
@@ -864,8 +1107,10 @@ class SkydiveAgentTest {
             background: Boolean,
             goal: String,
             fromModel: Boolean,
+            continuationNote: String?,
         ): SkydiveDisplay {
             displaySwitches += background to goal
+            switchNotes += continuationNote
             events = Channel(Channel.UNLIMITED)
             return connect(if (fromModel) "" else goal)
         }

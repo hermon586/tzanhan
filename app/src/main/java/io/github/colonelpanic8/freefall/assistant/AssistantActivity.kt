@@ -6,9 +6,11 @@ import android.os.Build
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.view.WindowManager
+import io.github.colonelpanic8.freefall.FreefallApplication
 
 /** A separate task keeps the app, its settings and its preview behind the keyguard. */
 class AssistantActivity : Activity() {
+    private val controller get() = (application as FreefallApplication).controller
     private lateinit var card: AssistantCard
     private var launchPending = true
     private var restoring = false
@@ -20,6 +22,7 @@ class AssistantActivity : Activity() {
         restoring = savedInstanceState != null
         card = AssistantCard(this, ::finish)
         setContentView(card.createView())
+        controller.registerAssistantSurface(this, ::finish)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -46,11 +49,13 @@ class AssistantActivity : Activity() {
     }
 
     override fun onStop() {
+        controller.unregisterAssistantSurface(this)
         if (!isChangingConfigurations) finish()
         super.onStop()
     }
 
     override fun onDestroy() {
+        controller.unregisterAssistantSurface(this)
         card.destroy()
         super.onDestroy()
     }

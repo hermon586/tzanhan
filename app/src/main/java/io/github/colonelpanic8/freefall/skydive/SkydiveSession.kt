@@ -96,6 +96,12 @@ interface SkydiveSession {
     /** Suspend input eligibility until a new capture starts after the interruption. */
     fun requireFreshFrame()
 
+    /** True once the active screen is visible and has delivered a fresh frame (independent of touch cooldown). */
+    val hasVisibleFrame: Boolean get() = visibleSinceMillis != null
+
+    /** Suspend until the active screen is visible and has delivered a fresh frame. */
+    suspend fun awaitVisibleScreen() {}
+
     /** Returns why nothing was drawn, or null once the mark is on screen. */
     suspend fun draw(ink: SkydiveInk): String? = "Drawing is unavailable."
 
@@ -103,8 +109,11 @@ interface SkydiveSession {
 
     fun interrupt()
 
-    /** Discard the previous command channel and negotiate a fresh, empty conversation. */
-    suspend fun reconnect(): SkydiveDisplay
+    /** Discard the previous command channel and negotiate a fresh connection, optionally carrying handoff context or refreshed display dimensions. */
+    suspend fun reconnect(
+        continuationNote: String? = null,
+        refreshDisplay: Boolean = false,
+    ): SkydiveDisplay
 
     /** Whether a lost transport may be replaced once with [reconnect]. Only real transports opt in. */
     val autoReconnect: Boolean get() = false
@@ -120,6 +129,7 @@ interface SkydiveSession {
         background: Boolean,
         goal: String = "",
         fromModel: Boolean = false,
+        continuationNote: String? = null,
     ): SkydiveDisplay = throw SkydiveRejected("switching displays is unavailable on this device")
 
     /** Launch an installed app directly on the active display, returning its label. */
@@ -161,3 +171,5 @@ class SkydiveRejected(
 ) : IllegalArgumentException(reason)
 
 class SkydiveDisconnected : SkydiveFailure("Skydive disconnected before reporting a result.")
+
+class SkydiveDisplayChanged : SkydiveFailure("The display size changed.")

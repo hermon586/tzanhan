@@ -4,6 +4,7 @@ import io.github.colonelpanic8.freefall.DisplayDecision
 import io.github.colonelpanic8.freefall.DisplaySelectionLogic
 import io.github.colonelpanic8.freefall.ShizukuPresence
 import io.github.colonelpanic8.freefall.control.AccessibilityTextLogic
+import io.github.colonelpanic8.freefall.control.ScreenPoint
 import io.github.colonelpanic8.freefall.skydive.CapturedScreen
 import io.github.colonelpanic8.freefall.skydive.FrameDiff
 import io.github.colonelpanic8.freefall.skydive.ScreenRegion
@@ -45,6 +46,59 @@ class TzanhanRegressionTest {
         assertTrue(FrameDiff.sameRgba(c, d, 11))
         d.put(10, 1)
         assertFalse(FrameDiff.sameRgba(c, d, 11))
+    }
+
+    @Test
+    fun frameDiffDetectsSolidBlackCaptureWithoutFlaggingDarkModeUi() {
+        val display = SkydiveDisplay(width = 100, height = 200, screenWidth = 200, screenHeight = 400)
+        val width = display.width
+        val height = display.height
+        val rgba = ByteBuffer.allocateDirect(width * height * 4)
+        // Opaque pure black (R=0, G=0, B=0, A=255)
+        for (i in 0 until width * height) {
+            rgba.put(i * 4 + 3, 0xFF.toByte())
+        }
+        assertTrue(FrameDiff.isMostlyBlack(rgba, display))
+
+        // White pixels in top status bar (y=4), inside captured HUD, and at the drawn cursor must still count as black.
+        for (x in 0 until width) {
+            val offset = (4 * width + x) * 4
+            rgba.put(offset, 0xFF.toByte())
+            rgba.put(offset + 1, 0xFF.toByte())
+            rgba.put(offset + 2, 0xFF.toByte())
+        }
+        val hud = ScreenRegion(left = 100, top = 40, right = 196, bottom = 120) // image coords (50..98, 20..60)
+        for (y in 20 until 60) {
+            for (x in 50 until 98) {
+                val offset = (y * width + x) * 4
+                rgba.put(offset, 0xFF.toByte())
+                rgba.put(offset + 1, 0xFF.toByte())
+                rgba.put(offset + 2, 0xFF.toByte())
+            }
+        }
+        // Cursor placed directly on sampled grid coordinate (gx=1 -> x=20, gy=3 -> y=88) must be masked.
+        val cursor = ScreenPoint(20, 88)
+        for (y in 81..95) {
+            for (x in 13..27) {
+                val offset = (y * width + x) * 4
+                rgba.put(offset, 0xFF.toByte())
+                rgba.put(offset + 1, 0xFF.toByte())
+                rgba.put(offset + 2, 0xFF.toByte())
+            }
+        }
+        assertFalse(FrameDiff.isMostlyBlack(rgba, display, ignoredHud = hud, ignoredPointer = null))
+        assertTrue(FrameDiff.isMostlyBlack(rgba, display, ignoredHud = hud, ignoredPointer = cursor))
+
+        // Material dark-mode background (#121212 = 18) in the unmasked interior must NOT be treated as black.
+        for (y in 120 until 180) {
+            for (x in 10 until 90) {
+                val offset = (y * width + x) * 4
+                rgba.put(offset, 18)
+                rgba.put(offset + 1, 18)
+                rgba.put(offset + 2, 18)
+            }
+        }
+        assertFalse(FrameDiff.isMostlyBlack(rgba, display, ignoredHud = hud, ignoredPointer = cursor))
     }
 
     @Test

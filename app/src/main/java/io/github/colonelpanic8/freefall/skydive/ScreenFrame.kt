@@ -34,8 +34,16 @@ internal class ScreenFrame(
             val scale = minOf(1.0, 1280.0 / w, 1280.0 / h, sqrt(1280.0 * 720 / (w.toDouble() * h)))
 
             fun aligned(size: Int) = (size * scale / 16).toInt().coerceAtLeast(1) * 16
-            var resized = source.scale(aligned(w), aligned(h))
-            if (resized !== source) source.recycle()
+            var working = source
+            if (working.config != Bitmap.Config.ARGB_8888) {
+                val converted = working.copy(Bitmap.Config.ARGB_8888, false)
+                if (converted != null) {
+                    working.recycle()
+                    working = converted
+                }
+            }
+            var resized = working.scale(aligned(w), aligned(h))
+            if (resized !== working) working.recycle()
             if (Build.VERSION.SDK_INT >= 26 && resized.config == Bitmap.Config.HARDWARE) {
                 val hardware = resized
                 resized = hardware.copy(Bitmap.Config.ARGB_8888, false)

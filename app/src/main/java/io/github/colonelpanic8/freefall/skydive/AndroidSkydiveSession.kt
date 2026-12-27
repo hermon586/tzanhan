@@ -112,10 +112,13 @@ internal class AndroidSkydiveSession(
     private val onSwitchToBackgroundRequested: () -> Unit = {},
     private val onMuteChanged: (Boolean) -> Unit = {},
     private val onMicrophoneIssue: (String?) -> Unit = {},
+    private val onStreamIssue: (String?) -> Unit = {},
     private val onSpeakingChanged: (Boolean) -> Unit = {},
     private val onPreviewFrame: (VirtualPreviewFrame?) -> Unit = {},
     private val onConfirmation: suspend (ActionConfirmation) -> Boolean,
     private val onDisplayModeChanged: (virtualDisplay: Boolean) -> Unit = {},
+    private val recoverBackgroundIfNotStarted: () -> Unit = {},
+    private val dismissAssistantSurfaces: suspend () -> Unit = {},
 ) : SkydiveSession {
     private val keyguard = checkNotNull(context.getSystemService(KeyguardManager::class.java))
     private val power = checkNotNull(context.getSystemService(PowerManager::class.java))
@@ -232,18 +235,38 @@ internal class AndroidSkydiveSession(
 
     @Volatile private var captureAfter = -1L
 
+    @Volatile private var visibilityFloorMillis = 0L
+
+    private val visibleFrameEpoch = MutableStateFlow(0L)
+
     override fun requireFreshFrame() {
         captureAfter = SystemClock.elapsedRealtime()
         inputCompleted.trySend(Unit)
     }
 
+    override val hasVisibleFrame: Boolean
+        get() =
+            frameStarted > captureAfter &&
+                blackScreenWarning == null &&
+                if (isVirtual) {
+                    frameFor == virtualSince
+                } else {
+                    backgroundSince.value?.let { it == frameFor } == true
+                }
+
+    override suspend fun awaitVisibleScreen() {
+        if (hasVisibleFrame) return
+        visibleFrameEpoch.first { hasVisibleFrame }
+    }
+
     override val visibleSinceMillis: Long?
         get() {
-            if (frameStarted <= captureAfter) return null
-            if (isVirtual) return virtualSince.takeIf { it == frameFor }
+            if (frameStarted <= captureAfter || blackScreenWarning != null) return null
+            val floor = visibilityFloorMillis
+            if (isVirtual) return virtualSince.takeIf { it == frameFor }?.let { maxOf(it, floor) }
             val since = backgroundSince.value?.takeIf { it == frameFor } ?: return null
-            val touch = FreefallAccessibilityService.activeService()?.touch ?: return since
-            return touch.visibleSince(since, frameStarted)
+            val touch = FreefallAccessibilityService.activeService()?.touch ?: return maxOf(since, floor)
+            return touch.visibleSince(since, frameStarted)?.let { maxOf(it, floor) }
         }
 
     override val overlayProblem: String?
@@ -503,7 +526,10 @@ internal class AndroidSkydiveSession(
         return null
     }
 
-    override suspend fun reconnect(): SkydiveDisplay {
+    override suspend fun reconnect(
+        continuationNote: String?,
+        refreshDisplay: Boolean,
+    ): SkydiveDisplay {
         stopEarlyListening()
         resetVisualState()
         return withContext(Dispatchers.Default) {
@@ -511,9 +537,20 @@ internal class AndroidSkydiveSession(
                 peer.close()
             }
             checkScreen()
+            if (refreshDisplay) {
+                if (isVirtual) {
+                    budget.run("מעדכן את גודל המסך", 6_000L) {
+                        route.capture().use { display = it.display }
+                    }
+                } else {
+                    budget.run("מעדכן את גודל המסך", 10_000L) {
+                        prepareScreen(mainRoutes.ifEmpty { routes }, virtual = false)
+                    }
+                }
+            }
             signalerFactory?.let { buildSignaler ->
                 val ttsForSignaling = isVirtual || dynamicForceTts || settings.current.ttsMode != TtsMode.OFF
-                activeSignaler = buildSignaler(isVirtual, ttsForSignaling, null)
+                activeSignaler = buildSignaler(isVirtual, ttsForSignaling, continuationNote)
             }
             screenLevel.reset()
             negotiate("")
@@ -524,6 +561,7 @@ internal class AndroidSkydiveSession(
         background: Boolean,
         goal: String,
         fromModel: Boolean,
+        continuationNote: String?,
     ): SkydiveDisplay {
         val buildVirtual = virtualRouteFactory ?: throw SkydiveRejected("מעבר למסך ברקע אינו זמין במכשיר זה")
         val buildSignaler = signalerFactory ?: throw SkydiveRejected("מעבר למסך ברקע אינו זמין במכשיר זה")
@@ -564,15 +602,17 @@ internal class AndroidSkydiveSession(
                 }
             }
             val ttsForSignaling = background || dynamicForceTts || settings.current.ttsMode != TtsMode.OFF
-            val continuation = goal.trim().takeIf { fromModel && it.isNotEmpty() }
-            activeSignaler = buildSignaler(background, ttsForSignaling, continuation)
+            val effectiveContinuation =
+                continuationNote?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: goal.trim().takeIf { fromModel && it.isNotEmpty() }
+            activeSignaler = buildSignaler(background, ttsForSignaling, effectiveContinuation)
             checkScreen()
             screenLevel.reset()
             val userGoal = if (fromModel) "" else goal
             val next = negotiate(userGoal)
-            if (background && goal.isBlank()) {
+            if (goal.isBlank()) {
                 withContext(Dispatchers.Main.immediate) {
-                    speakIfEnabled("עברתי למסך ברקע")
+                    speakIfEnabled(if (background) "עברתי למסך ברקע" else "חזרתי למסך הראשי")
                 }
             }
             next
@@ -713,9 +753,13 @@ internal class AndroidSkydiveSession(
         withContext(Dispatchers.Main.immediate) {
             hideOverlays()
             onMicrophoneIssue(null)
+            onStreamIssue(null)
             onPreviewFrame(null)
         }
         frameFor = null
+        frameStarted = 0L
+        captureAfter = -1L
+        visibilityFloorMillis = 0L
         sentGeneration = -1L
         lastObservedVirtualSequence = 0L
         minVirtualSequence = 0L
@@ -725,6 +769,16 @@ internal class AndroidSkydiveSession(
         microphoneIssue = null
         mediaHealthy = false
         sampleAt = 0L
+        lastObservedSentFrames = -1L
+        lastVideoCounterKind = 0
+        lastProcessedStatsGen = -1L
+        resumeStatsGen = -1L
+        resumeMinSentFrames = 0L
+        staleStatsSamples = 0
+        lastFramesAdvancedAt = 0L
+        blackSince = 0L
+        blackScreenWarning = null
+        videoStallLogged = false
         lastActionLabel = null
         activeTone = HudTone.LISTENING
     }
@@ -774,7 +828,11 @@ internal class AndroidSkydiveSession(
         virtual: Boolean,
     ) {
         val problems = mutableListOf<String>()
-        if (!virtual) backgroundSince.filterNotNull().first()
+        if (!virtual) {
+            dismissAssistantSurfaces()
+            recoverBackgroundIfNotStarted()
+            backgroundSince.filterNotNull().first()
+        }
         for (candidate in candidates) {
             val problem = candidate.problem()
             if (problem != null) {
@@ -811,9 +869,11 @@ internal class AndroidSkydiveSession(
     }
 
     private suspend fun awaitMicrophone() {
+        if (!isVirtual && backgroundSince.value == null) return
         val before = screenLevel.sampleCount
         withContext(Dispatchers.Main.immediate) { syncMicrophone() }
         while (!userMuted && screenLevel.sampleCount == before) {
+            if (!isVirtual && backgroundSince.value == null) return
             if (early?.overflowed == true) throw SkydiveFailure(EARLY_OVERFLOW)
             microphoneProblem?.let { throw SkydiveFailure(it) }
             delay(20)
@@ -857,6 +917,7 @@ internal class AndroidSkydiveSession(
                     }
                 }
             var missedFrame = false
+            var secureMissed = false
             var lastPreviewAt = 0L
             var lastPreviewSequence = Long.MIN_VALUE
             var lastPreviewCursor: ScreenPoint? = null
@@ -889,11 +950,17 @@ internal class AndroidSkydiveSession(
                         } catch (error: CancellationException) {
                             throw error
                         } catch (error: CaptureRejected) {
-                            if (error.secure) throw SkydiveFailure("This app protects its screen from capture.")
+                            frameFor = null
+                            visibilityFloorMillis = System.currentTimeMillis()
+                            staticFrames = 0
+                            if (error.secure) {
+                                if (secureMissed) throw SkydiveFailure("This app protects its screen from capture.")
+                                secureMissed = true
+                                delay(400)
+                                continue
+                            }
                             if (missedFrame) throw SkydiveFailure("Portal refused two consecutive screen captures.")
                             missedFrame = true
-                            frameFor = null
-                            staticFrames = 0
                             delay(400)
                             continue
                         } catch (error: ShizukuUnavailableException) {
@@ -906,14 +973,16 @@ internal class AndroidSkydiveSession(
                             throw SkydiveFailure("${route.name} stopped providing screen frames.")
                         }
                     missedFrame = false
+                    secureMissed = false
                     frame.use {
                         // A layout transition during capture leaves the pixels' HUD bounds ambiguous.
                         if (capturedHud != hudRegion()) return@use
                         currentCoroutineContext().ensureActive()
                         checkScreen()
-                        if (it.display != display) throw SkydiveFailure("The display size changed. Start a new Freefall session.")
                         val currentToken = if (isVirtual) virtualSince else backgroundSince.value
-                        if (currentToken == background && inputGeneration == generation && generation % 2L == 0L) {
+                        if (currentToken != background) return@use
+                        if (it.display != display) throw SkydiveDisplayChanged()
+                        if (inputGeneration == generation && generation % 2L == 0L) {
                             val stamp = it.stamp
                             if (stamp != null) {
                                 lastObservedVirtualSequence = stamp.sequence
@@ -969,7 +1038,9 @@ internal class AndroidSkydiveSession(
                             } else if (mediaHealthy && sentGeneration == generation && frameFor == background) {
                                 staticFrames = (staticFrames + 1).coerceAtMost(STATIC_BACKOFF_FRAMES)
                             }
-                            sentGeneration = generation
+                            if (!video.lastFrameBlack || blackScreenWarning == null) {
+                                sentGeneration = generation
+                            }
                             if (isVirtual) {
                                 if (backgroundSince.value == null) {
                                     val previewChanged =
@@ -997,7 +1068,7 @@ internal class AndroidSkydiveSession(
                                     onPreviewFrame(null)
                                 }
                             }
-                            updateStream(background, started)
+                            updateStream(background, started, video.lastFrameBlack, lastSentAt)
                         }
                     }
                     val idleBackoff = staticFrames >= STATIC_BACKOFF_FRAMES
@@ -1044,20 +1115,76 @@ internal class AndroidSkydiveSession(
     private var microphoneIssue: String? = null
 
     @Volatile private var mediaHealthy = false
+    private var lastObservedSentFrames = -1L
+    private var lastVideoCounterKind = 0
+    private var lastProcessedStatsGen = -1L
+    private var resumeStatsGen = -1L
+    private var resumeMinSentFrames = 0L
+    private var staleStatsSamples = 0
+    private var lastFramesAdvancedAt = 0L
+    private var blackSince = 0L
+
+    @Volatile private var blackScreenWarning: String? = null
+    private var videoStallLogged = false
+
+    private fun videoProgressSample(stats: SkydiveMediaStats?): Pair<Int, Long>? =
+        when {
+            stats == null -> null
+            stats.sentFrames != null -> 1 to stats.sentFrames
+            stats.framesEncoded != null -> 2 to stats.framesEncoded
+            stats.bytesSent != null -> 3 to stats.bytesSent
+            else -> null
+        }
 
     private suspend fun updateStream(
         background: Long,
         now: Long,
+        frameIsBlack: Boolean,
+        lastVideoPushAt: Long,
     ) {
         frameStarted = now
         val resuming = frameFor != background
-        if (resuming) mediaHealthy = false
+        if (resuming) {
+            mediaHealthy = false
+            resumeStatsGen = peer.mediaStatsGeneration
+            val initialProgress = videoProgressSample(peer.mediaStats)
+            lastVideoCounterKind = initialProgress?.first ?: 0
+            resumeMinSentFrames = initialProgress?.second ?: 0L
+            lastObservedSentFrames = initialProgress?.second ?: -1L
+            staleStatsSamples = 0
+            lastFramesAdvancedAt = now
+            videoStallLogged = false
+        }
         val previousIssue = microphoneIssue
         val listening = microphoneProblem == null
-        if (!mediaHealthy) {
-            val currentStats = peer.mediaStats
-            if (currentStats != null &&
-                (currentStats.sentFrames ?: 0L) > 0L &&
+        val statsGen = peer.mediaStatsGeneration
+        val currentStats = peer.mediaStats
+        val sentFrames = currentStats?.sentFrames
+        val progressSample = videoProgressSample(currentStats)
+        if (currentStats != null && statsGen != lastProcessedStatsGen) {
+            lastProcessedStatsGen = statsGen
+            if (progressSample != null) {
+                val (counterKind, videoProgress) = progressSample
+                if (counterKind != lastVideoCounterKind) {
+                    lastVideoCounterKind = counterKind
+                    lastObservedSentFrames = videoProgress
+                    resumeMinSentFrames = if (statsGen > resumeStatsGen) 0L else videoProgress
+                    lastFramesAdvancedAt = now
+                    staleStatsSamples = 0
+                    videoStallLogged = false
+                } else if (videoProgress > lastObservedSentFrames) {
+                    lastObservedSentFrames = videoProgress
+                    lastFramesAdvancedAt = now
+                    staleStatsSamples = 0
+                    videoStallLogged = false
+                } else if (lastObservedSentFrames >= 0L && lastVideoPushAt > 0L && now - lastVideoPushAt <= STATIC_KEEPALIVE_MS * 3) {
+                    staleStatsSamples++
+                }
+            }
+            val currentProgress = progressSample?.second ?: 0L
+            if (!mediaHealthy &&
+                statsGen > resumeStatsGen &&
+                currentProgress > resumeMinSentFrames &&
                 (
                     !listening ||
                         ((currentStats.sentAudioPackets ?: 0L) > 0L && (screenLevel.hasSignal || currentStats.hasAudioSignal == true))
@@ -1067,28 +1194,79 @@ internal class AndroidSkydiveSession(
             }
         }
         if (resuming || now >= sampleAt) {
-            if (!mediaHealthy) {
-                sampleAt = now + 2_000L
-                peer.sampleMedia()
-            } else {
-                sampleAt = now + HEALTHY_SAMPLE_INTERVAL_MS
-            }
+            sampleAt = now + if (mediaHealthy) HEALTHY_SAMPLE_INTERVAL_MS else 2_000L
+            peer.sampleMedia()
             microphoneIssue = microphoneProblem ?: if (!ttsSpeaking) recordingProblem() else null
+        }
+        if (frameIsBlack) {
+            if (blackSince == 0L) {
+                blackSince = now
+            } else if (now - blackSince >= BLACK_FRAME_WARN_MS && blackScreenWarning == null) {
+                Log.w(
+                    TAG,
+                    "Black screen captured for ${now - blackSince}ms " +
+                        "(route=${route.name}, virtual=$isVirtual, display=${display.width}x${display.height}, " +
+                        "sentFrames=$sentFrames, encoded=${currentStats?.framesEncoded}, " +
+                        "keyFrames=${currentStats?.keyFramesEncoded}, bytes=${currentStats?.bytesSent}, " +
+                        "pli=${currentStats?.pliCount}, fir=${currentStats?.firCount})",
+                )
+                blackScreenWarning = if (isVirtual) BLACK_VIRTUAL_WARNING else BLACK_MAIN_WARNING
+            }
+        } else {
+            if (blackScreenWarning != null) {
+                Log.i(TAG, "Screen capture recovered from black screen (route=${route.name}, virtual=$isVirtual)")
+                visibilityFloorMillis = System.currentTimeMillis()
+            }
+            blackSince = 0L
+            blackScreenWarning = null
+        }
+        val videoStalled =
+            staleStatsSamples >= 2 &&
+                lastVideoPushAt > 0L &&
+                now - lastVideoPushAt <= STATIC_KEEPALIVE_MS * 3 &&
+                lastFramesAdvancedAt > 0L &&
+                now - lastFramesAdvancedAt >= VIDEO_STALL_WARN_MS
+        if (videoStalled && !videoStallLogged) {
+            videoStallLogged = true
+            Log.w(
+                TAG,
+                "WebRTC video frames stalled for ${now - lastFramesAdvancedAt}ms " +
+                    "(route=${route.name}, virtual=$isVirtual, black=$frameIsBlack, " +
+                    "sentFrames=$sentFrames, encoded=${currentStats?.framesEncoded}, " +
+                    "keyFrames=${currentStats?.keyFramesEncoded}, bytes=${currentStats?.bytesSent}, " +
+                    "pli=${currentStats?.pliCount}, fir=${currentStats?.firCount})",
+            )
         }
         val problem = microphoneIssue
         val changed = resuming || previousIssue != problem
         if (changed) warnAfter = now + 5_000
-        val stats = peer.mediaStats?.takeIf { now >= warnAfter }
-        val warning = stats?.problem(problem == null, screenLevel.hasSignal)
-        if (!changed && streamProblem == warning) return
+        val stats = currentStats?.takeIf { now >= warnAfter }
+        val statsProblem = stats?.problem(problem == null, screenLevel.hasSignal)
+        val videoWarning =
+            blackScreenWarning
+                ?: "No video sent".takeIf { videoStalled }
+                ?: statsProblem?.takeIf { it == "No video sent" }
+        val micWarning =
+            if (userMuted) {
+                null
+            } else {
+                problem ?: statsProblem?.takeIf { it != "No video sent" }
+            }
+        val warning = videoWarning ?: micWarning
+        if (!changed && streamProblem == warning) {
+            if (hasVisibleFrame) visibleFrameEpoch.value += 1L
+            return
+        }
         withContext(Dispatchers.Main.immediate) {
             val currentToken = if (isVirtual) virtualSince else backgroundSince.value
             if (currentToken != background) return@withContext
             frameFor = background
             streamProblem = warning
+            if (hasVisibleFrame) visibleFrameEpoch.value += 1L
             syncMicrophone()
             onMuteChanged(microphoneProblem != null)
-            onMicrophoneIssue(if (userMuted) null else problem ?: warning)
+            onMicrophoneIssue(micWarning)
+            onStreamIssue(videoWarning)
             val shown = if (isVirtual) false else updateHud(listening = problem == null)
             if (announceListening && (!shown || problem != null) && !isVirtual) {
                 val cue = problem?.let(::hebrewStatusText) ?: "Freefall מקשיב. אפשר לקרוא תשובות באפליקציה או בהתראה."
@@ -1349,9 +1527,13 @@ internal class AndroidSkydiveSession(
         const val EARLY_GATE_POLL_MS = 100L
         const val EARLY_OVERFLOW = "החיבור ארך יותר מדי והשמע שנקלט בזמן ההמתנה נמחק. נסה שוב."
         const val PREVIEW_INTERVAL_MS = 140L
-        const val HEALTHY_SAMPLE_INTERVAL_MS = 10_000L
+        const val HEALTHY_SAMPLE_INTERVAL_MS = 5_000L
         const val STATIC_KEEPALIVE_MS = 1_000L
         const val STATIC_BACKOFF_FRAMES = 10
+        const val BLACK_FRAME_WARN_MS = 2_000L
+        const val VIDEO_STALL_WARN_MS = 12_000L
+        const val BLACK_MAIN_WARNING = "המסך שנלכד שחור (ייתכן שהאפליקציה חוסמת צילום מסך)"
+        const val BLACK_VIRTUAL_WARNING = "המסך הווירטואלי שחור (אפליקציה מוגנת או שאין אפליקציה פתוחה ברקע)"
     }
 }
 
@@ -1455,6 +1637,65 @@ internal object FrameDiff {
         }
         return true
     }
+
+    /**
+     * Fast 8x8 interior grid check to detect solid-black captures (e.g. FLAG_SECURE under Shizuku
+     * or empty virtual display), ignoring Freefall's own HUD overlay bounds and drawn cursor circle.
+     */
+    fun isMostlyBlack(
+        rgba: ByteBuffer,
+        display: SkydiveDisplay,
+        ignoredHud: ScreenRegion? = null,
+        ignoredPointer: ScreenPoint? = null,
+    ): Boolean {
+        val width = display.width
+        val height = display.height
+        if (width <= 0 || height <= 0) return false
+        val rowBytes = width * 4
+        if (rgba.capacity() < rowBytes * height) return false
+        val hudMask =
+            ignoredHud?.let {
+                ScreenRegion(
+                    (it.left * width / display.screenWidth - 2).coerceAtLeast(0),
+                    (it.top * height / display.screenHeight - 2).coerceAtLeast(0),
+                    ((it.right * width + display.screenWidth - 1) / display.screenWidth + 2).coerceAtMost(width),
+                    ((it.bottom * height + display.screenHeight - 1) / display.screenHeight + 2).coerceAtMost(height),
+                )
+            }
+        val minX = (width * 8) / 100
+        val maxX = ((width * 92) / 100).coerceAtLeast(minX)
+        val minY = (height * 10) / 100
+        val maxY = ((height * 90) / 100).coerceAtLeast(minY)
+        val grid = 8
+        var checked = 0
+        for (gy in 0 until grid) {
+            val y = minY + (maxY - minY) * gy / (grid - 1)
+            val rowOffset = y * rowBytes
+            for (gx in 0 until grid) {
+                val x = minX + (maxX - minX) * gx / (grid - 1)
+                if (hudMask != null && x >= hudMask.left && x < hudMask.right && y >= hudMask.top && y < hudMask.bottom) {
+                    continue
+                }
+                if (ignoredPointer != null) {
+                    val dx = x - ignoredPointer.x
+                    val dy = y - ignoredPointer.y
+                    if (dx * dx + dy * dy <= CURSOR_MASK_RADIUS_SQ) continue
+                }
+                checked++
+                val offset = rowOffset + x * 4
+                val r = rgba.get(offset).toInt() and 0xFF
+                val g = rgba.get(offset + 1).toInt() and 0xFF
+                val b = rgba.get(offset + 2).toInt() and 0xFF
+                if (r > BLACK_CHANNEL_MAX || g > BLACK_CHANNEL_MAX || b > BLACK_CHANNEL_MAX) {
+                    return false
+                }
+            }
+        }
+        return checked > 0
+    }
+
+    private const val BLACK_CHANNEL_MAX = 8
+    private const val CURSOR_MASK_RADIUS_SQ = 12 * 12
 }
 
 /** Bounds and pixels belong to the same capture, even if the live HUD has since changed. */
@@ -1493,6 +1734,9 @@ private class ScreenVideo(
     private var imageUpToDate = false
     private var hasLastFrame = false
     private var lastPointer: ScreenPoint? = null
+
+    @Volatile var lastFrameBlack: Boolean = false
+        private set
 
     /**
      * Encodes and sends [bitmap], or skips/reuses the cached I420 frame only when [!forceEncode]
@@ -1543,6 +1787,7 @@ private class ScreenVideo(
             if (allowKeepalive) resendCached(peer)
             return false
         }
+        lastFrameBlack = FrameDiff.isMostlyBlack(rgba, display, capturedHud, pointer)
         val snapshotBuffer = prev ?: ByteBuffer.allocateDirect(byteCount).also { lastRgba = it }
         rgba.clear()
         snapshotBuffer.clear()
@@ -1630,6 +1875,7 @@ private class ScreenVideo(
         }
         lastRgba = null
         hasLastFrame = false
+        lastFrameBlack = false
         image?.recycle()
         image = null
         canvas = null

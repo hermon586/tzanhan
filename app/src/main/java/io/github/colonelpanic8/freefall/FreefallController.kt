@@ -65,7 +65,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 
 enum class SessionMode {
@@ -207,6 +210,7 @@ data class SessionUiState(
     val lastResult: SessionResult? = null,
     val errorBanner: String? = null,
     val micIssue: String? = null,
+    val streamIssue: String? = null,
 ) {
     val active get() = lifecycle == SessionLifecycle.STARTING || lifecycle == SessionLifecycle.RUNNING
     val canInterrupt get() =
@@ -245,6 +249,7 @@ class FreefallController(
     val shizukuHost: ShizukuControlHost?,
     private val webRtcFactory: ScreenWebRtcFactory,
     val backgroundSince: StateFlow<Long?>,
+    private val recoverBackgroundIfNotStarted: () -> Unit = {},
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val sharedHttp by lazy { OkHttpClient() }
@@ -278,9 +283,56 @@ class FreefallController(
     private var refreshJob: Job? = null
     private var cachedPortalClientPort: Int = -1
     private var cachedPortalClient: PortalClient? = null
+    private val assistantSurfaces = LinkedHashMap<Any, () -> Unit>()
+    private val mutableAssistantVisible = MutableStateFlow(false)
+
+    internal fun registerAssistantSurface(
+        token: Any,
+        dismiss: () -> Unit,
+    ) {
+        synchronized(assistantSurfaces) {
+            assistantSurfaces[token] = dismiss
+            mutableAssistantVisible.value = assistantSurfaces.isNotEmpty()
+        }
+    }
+
+    internal fun unregisterAssistantSurface(token: Any) {
+        synchronized(assistantSurfaces) {
+            assistantSurfaces.remove(token)
+            mutableAssistantVisible.value = assistantSurfaces.isNotEmpty()
+        }
+    }
+
+    private suspend fun dismissAssistantSurfaces() {
+        repeat(2) { attemptIndex ->
+            val dismissers =
+                synchronized(assistantSurfaces) {
+                    assistantSurfaces.values.toList()
+                }
+            if (dismissers.isEmpty()) return
+            withContext(Dispatchers.Main.immediate) {
+                for (dismiss in dismissers) {
+                    try {
+                        dismiss()
+                    } catch (error: RuntimeException) {
+                        Log.w(TAG, "Assistant surface dismissal failed", error)
+                    }
+                }
+            }
+            val waitMs = if (attemptIndex == 0) 1_500L else 800L
+            val cleared = withTimeoutOrNull(waitMs) { mutableAssistantVisible.first { !it } } != null
+            if (cleared) {
+                // Let WindowManager finish removing the FLAG_SECURE translucent surface before capturing Display 0.
+                delay(80L)
+                return
+            }
+            Log.w(TAG, "Assistant surface still registered after dismissal attempt ${attemptIndex + 1}")
+        }
+    }
 
     init {
         shizukuHost?.setOnAccessChanged(::refreshScreenControl)
+        refreshScreenControl()
         scope.launch {
             combine(mutableSession, settings.state, FreefallAccessibilityService.connected) { session, prefs, connected ->
                 connected && prefs.volumeInterrupt && session.lifecycle == SessionLifecycle.RUNNING
@@ -417,8 +469,13 @@ class FreefallController(
         }
     }
 
-    private fun currentShizukuPresence(): ShizukuPresence =
-        DisplaySelectionLogic.shizukuPresence(virtualDisplaySupported, mutableScreenControl.value.shizukuAccess)
+    private fun currentShizukuPresence(): ShizukuPresence {
+        val cached = mutableScreenControl.value.shizukuAccess
+        if (cached == null && virtualDisplaySupported && shizukuHost?.isLiveReady() == true) {
+            return ShizukuPresence.READY
+        }
+        return DisplaySelectionLogic.shizukuPresence(virtualDisplaySupported, cached)
+    }
 
     fun startOrFollowUp(
         prompt: String?,
@@ -463,7 +520,10 @@ class FreefallController(
     ) {
         val clean = prompt?.trim().orEmpty()
         if (followUp(clean, returnToSharedApp)) return
-        val mainRouteReady = mutableScreenControl.value.ready || FreefallAccessibilityService.isRunning
+        val mainRouteReady =
+            mutableScreenControl.value.ready ||
+                FreefallAccessibilityService.isRunning ||
+                shizukuHost?.isLiveReady() == true
         val decision =
             DisplaySelectionLogic.forAssistantLaunch(
                 wantsVirtualDefault = settings.current.virtualDisplay,
@@ -672,11 +732,17 @@ class FreefallController(
         attempt.agent?.interruptCurrentWork()
     }
 
-    fun switchDisplayMode(background: Boolean) {
-        val attempt = current ?: return
-        if (!owns(attempt) || !virtualDisplaySupported) return
-        if (mutableSession.value.virtualDisplay == background) return
-        attempt.agent?.requestDisplaySwitch(background)
+    fun switchDisplayMode(background: Boolean): Boolean {
+        val attempt = current ?: return false
+        if (!owns(attempt) || !virtualDisplaySupported) return false
+        if (mutableSession.value.virtualDisplay == background) return false
+        val blocked = attempt.session?.canSwitchDisplay(background)
+        if (blocked != null) {
+            Toast.makeText(app, hebrewStatusText(blocked), Toast.LENGTH_LONG).show()
+            return false
+        }
+        val agent = attempt.agent ?: return false
+        return agent.requestDisplaySwitch(background)
     }
 
     private fun lockedOperationAllowed(): Boolean =
@@ -698,11 +764,15 @@ class FreefallController(
         val locked = fromKeyguard || keyguard.isKeyguardLocked || keyguard.isDeviceLocked || !power.isInteractive
         if (locked && !settings.current.allowLockedAssistant) return AssistantLaunchResult.NeedsSetup(LOCKED_SETUP)
         if (mutableSession.value.active) return AssistantLaunchResult.AlreadyActive
+        recoverBackgroundIfNotStarted()
         if (!accountStore.signedIn) {
             return AssistantLaunchResult.NeedsSetup("Open Freefall to sign in to ChatGPT.")
         }
         val handsFree = settings.current.assistantHandsFree
-        val mainRouteReady = mutableScreenControl.value.ready || FreefallAccessibilityService.isRunning
+        val mainRouteReady =
+            mutableScreenControl.value.ready ||
+                FreefallAccessibilityService.isRunning ||
+                shizukuHost?.isLiveReady() == true
         if (!handsFree && !settings.current.liveMic) {
             return AssistantLaunchResult.NeedsSetup("Turn on Live microphone in Freefall to use voice assistant.")
         }
@@ -818,6 +888,7 @@ class FreefallController(
                 state.phase == SessionPhase.CONNECTING -> "מתחבר · $suffix"
                 state.speaking -> "מדבר · $suffix"
                 state.phase == SessionPhase.ACTING -> "פועל · $suffix"
+                state.streamIssue != null -> "בעיה בשיתוף המסך · $suffix"
                 state.micIssue != null -> "מיקרופון לא זמין · $suffix"
                 state.phase == SessionPhase.THINKING -> "חושב · $suffix"
                 state.micMuted -> "מיקרופון מושתק · $suffix"
@@ -829,6 +900,10 @@ class FreefallController(
                     "פתח את צנחן כדי לאשר או לבטל."
                 }
 
+                state.streamIssue != null -> {
+                    hebrewStatusText(state.streamIssue)
+                }
+
                 state.micIssue != null -> {
                     hebrewStatusText(state.micIssue)
                 }
@@ -838,7 +913,9 @@ class FreefallController(
                 }
 
                 paused -> {
-                    state.latestReply ?: "שיתוף המסך מושהה כשצנחן פתוח."
+                    state.statusLine.takeIf { it.contains("ייתכן שההודעה האחרונה") }
+                        ?: state.latestReply
+                        ?: "שיתוף המסך מושהה כשצנחן פתוח."
                 }
 
                 state.assistantMode -> {
@@ -991,7 +1068,7 @@ class FreefallController(
                 virtualDisplay = isVirt,
                 ttsReplies = ttsOn,
                 supportsBackgroundSwitch =
-                    buildVirtualRoute != null && mainRoutes.isNotEmpty() && mutableScreenControl.value.shizukuReady,
+                    buildVirtualRoute != null && mainRoutes.isNotEmpty() && shizukuHost?.isLiveReady() == true,
                 customInstructions = settings.current.customInstructions,
                 memorySummary = memoryStore::promptSummary,
                 continuationNote = continuationNote,
@@ -1057,6 +1134,9 @@ class FreefallController(
             onMicrophoneIssue = { issue ->
                 if (owns(attempt)) mutableSession.value = mutableSession.value.copy(micIssue = issue)
             },
+            onStreamIssue = { issue ->
+                if (owns(attempt)) mutableSession.value = mutableSession.value.copy(streamIssue = issue)
+            },
             onSpeakingChanged = { speaking ->
                 if (owns(attempt)) mutableSession.value = mutableSession.value.copy(speaking = speaking)
             },
@@ -1086,9 +1166,16 @@ class FreefallController(
             },
             onDisplayModeChanged = { isVirt ->
                 if (owns(attempt)) {
-                    mutableSession.value = mutableSession.value.copy(virtualDisplay = isVirt)
+                    if (!isVirt) mutableVirtualPreview.value = null
+                    mutableSession.value =
+                        mutableSession.value.copy(
+                            virtualDisplay = isVirt,
+                            assistantMode = if (isVirt) mutableSession.value.assistantMode else false,
+                        )
                 }
             },
+            recoverBackgroundIfNotStarted = recoverBackgroundIfNotStarted,
+            dismissAssistantSurfaces = ::dismissAssistantSurfaces,
         )
     }
 

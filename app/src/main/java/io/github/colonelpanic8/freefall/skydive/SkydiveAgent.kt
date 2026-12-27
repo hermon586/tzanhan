@@ -93,12 +93,15 @@ class SkydiveAgent(
     )
 
     private val corrections = Channel<Correction>(Channel.UNLIMITED)
+    private val unsentCorrections = ArrayDeque<Correction>()
+    private val handoff = SessionHandoff()
     private var exchange: Job? = null
 
     @Volatile private var interrupted = false
     private var pendingDisplaySwitch: DisplaySwitchRequest? = null
     private var interruptedRevision = 0L
     private var execution: Job? = null
+    private var consecutiveDisplayChanges = 0
 
     @Volatile var isStopped = false
         private set
@@ -115,7 +118,7 @@ class SkydiveAgent(
     private var uncertain = false
     private var uncertainReason: String? = null
     private val acknowledged = mutableMapOf<String, JsonObject>()
-    private val pending = mutableSetOf<String>()
+    private val pending = mutableMapOf<String, String>()
     private var sentRevision = 0L
     private var checking = false
     private var unsupported = 0
@@ -158,6 +161,7 @@ class SkydiveAgent(
                 if (isStopped || interrupted) return
                 interrupted = true
                 interruptedRevision = revision
+                unsentCorrections.clear()
                 while (corrections.tryReceive().isSuccess) {
                     // Drop messages belonging to the interrupted conversation.
                 }
@@ -171,18 +175,19 @@ class SkydiveAgent(
     fun requestDisplaySwitch(
         background: Boolean,
         task: String = "",
-    ) {
-        if (!session.supportsBackgroundSwitch) return
-        if (session.canSwitchDisplay(background) != null) return
+    ): Boolean {
+        if (!session.supportsBackgroundSwitch) return false
+        if (session.canSwitchDisplay(background) != null) return false
         val old =
             synchronized(control) {
-                val job = exchange ?: return
-                if (isStopped) return
+                val job = exchange ?: return false
+                if (isStopped) return false
                 pendingDisplaySwitch = DisplaySwitchRequest(background, task, fromModel = false)
                 job
             }
         session.interrupt()
         old.cancel()
+        return true
     }
 
     fun cancel() {
@@ -242,6 +247,7 @@ class SkydiveAgent(
         }
 
     private suspend fun runExchanges(goal: String): SessionResult {
+        if (goal.isNotBlank()) handoff.recordUserPrompt(goal)
         var display = session.connect(goal)
         serverClockOffsetMillis = null
         while (true) {
@@ -255,6 +261,7 @@ class SkydiveAgent(
             lastInputWallMillis = 0L
             connected = true
             var lost = false
+            var displayChanged = false
             try {
                 return receiveCommands()
             } catch (cancelled: CancellationException) {
@@ -262,6 +269,16 @@ class SkydiveAgent(
                 if (!interrupted && pendingDisplaySwitch == null) throw cancelled
             } catch (closed: ClosedReceiveChannelException) {
                 if (!interrupted && pendingDisplaySwitch == null) throw closed
+            } catch (changed: SkydiveDisplayChanged) {
+                if (!interrupted && pendingDisplaySwitch == null) {
+                    if (currentTimeMillis() - sessionStartedMillis >= DISPLAY_STABLE_MILLIS) {
+                        consecutiveDisplayChanges = 0
+                    }
+                    if (++consecutiveDisplayChanges > MAX_CONSECUTIVE_DISPLAY_CHANGES) {
+                        throw SkydiveFailure("The display size changed. Start a new Freefall session.")
+                    }
+                    displayChanged = true
+                }
             } catch (disconnected: SkydiveDisconnected) {
                 if (!interrupted && pendingDisplaySwitch == null) {
                     if (!canAutoReconnect()) throw disconnected
@@ -279,45 +296,88 @@ class SkydiveAgent(
             deferred.clear()
             canceledConfirmations.clear()
             checking = false
-            // After a lost transport, unsent follow-ups stay queued and nothing already sent is resent.
+            // After a lost transport or display resize, unsent follow-ups stay queued and nothing already sent is resent.
             sentRevision =
                 if (switchRequest != null) {
                     revision
-                } else if (lost) {
+                } else if (lost || displayChanged) {
                     sentRevision
                 } else {
                     interruptedRevision
                 }
-            latestReply = null
+            if ((!displayChanged && switchRequest == null) || unconfirmedMessage) {
+                latestReply = null
+            }
             answers = 0
             unsupported = 0
             lastVisibleSince = null
             lastInputWallMillis = 0L
             display =
                 if (switchRequest != null) {
+                    consecutiveDisplayChanges = 0
                     val label =
                         if (switchRequest.background) {
                             "עובר למסך ברקע עם הקראה קולית…"
                         } else {
                             "חוזר למסך הראשי…"
                         }
+                    val reason =
+                        if (switchRequest.background) {
+                            HandoffReason.SWITCHED_TO_VIRTUAL
+                        } else {
+                            HandoffReason.SWITCHED_TO_MAIN
+                        }
+                    val modelNote = switchRequest.task.takeIf { switchRequest.fromModel && it.isNotBlank() }
+                    modelNote?.let(handoff::recordModelNote)
+                    val continuation =
+                        handoff.build(
+                            reason = reason,
+                            modelNote = modelNote,
+                        )
+                    if (unconfirmedMessage) {
+                        resumeNotice = "המסך התחלף. ייתכן שההודעה האחרונה שלך לא התקבלה. בדוק מה בוצע לפני שתמשיך."
+                    }
                     progress(SessionPhase.CONNECTING, label)
-                    session.switchDisplay(switchRequest.background, switchRequest.task, switchRequest.fromModel)
+                    session.switchDisplay(
+                        background = switchRequest.background,
+                        goal = switchRequest.task,
+                        fromModel = switchRequest.fromModel,
+                        continuationNote = continuation,
+                    )
+                } else if (displayChanged) {
+                    session.interrupt()
+                    if (unconfirmedMessage) {
+                        resumeNotice = "גודל המסך השתנה. ייתכן שההודעה האחרונה שלך לא התקבלה. בדוק מה בוצע לפני שתמשיך."
+                    }
+                    progress(SessionPhase.CONNECTING, "גודל המסך השתנה. מתחבר מחדש…")
+                    session.reconnect(
+                        continuationNote = handoff.build(HandoffReason.DISPLAY_CHANGED),
+                        refreshDisplay = true,
+                    )
                 } else if (lost) {
+                    consecutiveDisplayChanges = 0
                     autoReconnected = true
                     session.interrupt()
                     progress(SessionPhase.CONNECTING, "החיבור ל-Skydive נותק. מתחבר מחדש…")
-                    session.reconnect().also {
-                        resumeNotice =
-                            if (unconfirmedMessage) {
-                                "התחברתי מחדש. ייתכן שההודעה האחרונה שלך לא התקבלה. בדוק מה בוצע לפני שתמשיך."
-                            } else {
-                                "התחברתי מחדש בשיחה חדשה. הבקשה הקודמת לא נשלחה שוב, אמור לי איך להמשיך."
-                            }
-                    }
+                    session
+                        .reconnect(
+                            continuationNote = handoff.build(HandoffReason.RECONNECTED),
+                            refreshDisplay = false,
+                        ).also {
+                            resumeNotice =
+                                if (unconfirmedMessage) {
+                                    "התחברתי מחדש. ייתכן שההודעה האחרונה שלך לא התקבלה. בדוק מה בוצע לפני שתמשיך."
+                                } else {
+                                    "התחברתי מחדש עם ההקשר האחרון. הבקשה הקודמת לא נשלחה שוב, אמור לי איך להמשיך."
+                                }
+                        }
                 } else {
+                    consecutiveDisplayChanges = 0
                     progress(SessionPhase.CONNECTING, "נעצר. מתחבר מחדש לבקשה הבאה…")
-                    session.reconnect()
+                    session.reconnect(
+                        continuationNote = handoff.build(HandoffReason.INTERRUPTED),
+                        refreshDisplay = false,
+                    )
                 }
         }
     }
@@ -336,6 +396,7 @@ class SkydiveAgent(
                     session.stream()
                     throw SkydiveFailure("Freefall stopped receiving screen frames.")
                 }
+            var waitVisible: kotlinx.coroutines.Deferred<Unit>? = null
             try {
                 var terminal: SessionResult? = null
                 while (terminal == null) {
@@ -346,20 +407,63 @@ class SkydiveAgent(
                             receive(next, denyDeferred)
                         } else {
                             denyDeferred = false
-                            select {
-                                corrections.onReceive { correction ->
-                                    steer(correction)
-                                    null
+                            val hasUnsent = synchronized(control) { unsentCorrections.isNotEmpty() }
+                            if (hasUnsent && session.hasVisibleFrame) {
+                                waitVisible?.cancel()
+                                waitVisible = null
+                                flushUnsentCorrections()
+                                null
+                            } else if (hasUnsent) {
+                                val waiting =
+                                    waitVisible ?: async { session.awaitVisibleScreen() }.also {
+                                        waitVisible = it
+                                        progress(SessionPhase.THINKING, "ממתין לחזרה למסך המשותף…")
+                                    }
+                                select {
+                                    waiting.onAwait {
+                                        waitVisible = null
+                                        flushUnsentCorrections()
+                                        null
+                                    }
+                                    corrections.onReceive { correction ->
+                                        synchronized(control) { unsentCorrections.addLast(correction) }
+                                        null
+                                    }
+                                    session.events.onReceive { receive(Json.parseToJsonElement(it).jsonObject) }
                                 }
-                                session.events.onReceive { receive(Json.parseToJsonElement(it).jsonObject) }
+                            } else {
+                                select {
+                                    corrections.onReceive { correction ->
+                                        enqueueOrSteer(correction)
+                                        null
+                                    }
+                                    session.events.onReceive { receive(Json.parseToJsonElement(it).jsonObject) }
+                                }
                             }
                         }
                 }
                 terminal
             } finally {
+                waitVisible?.cancel()
                 video.cancel()
             }
         }
+
+    private fun enqueueOrSteer(correction: Correction) {
+        if (interrupted || isStopped) return
+        if (session.hasVisibleFrame) {
+            steer(correction)
+        } else {
+            synchronized(control) { unsentCorrections.addLast(correction) }
+        }
+    }
+
+    private fun flushUnsentCorrections() {
+        while (session.hasVisibleFrame) {
+            val next = synchronized(control) { unsentCorrections.removeFirstOrNull() } ?: break
+            steer(next)
+        }
+    }
 
     private fun result(
         outcome: SessionOutcome,
@@ -410,6 +514,7 @@ class SkydiveAgent(
 
     private fun send(
         type: String,
+        pendingText: String? = null,
         fields: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit,
     ) {
         val eventId = "evt_" + UUID.randomUUID().toString().replace("-", "")
@@ -422,7 +527,7 @@ class SkydiveAgent(
         if (event.length > 16_384 && event.toByteArray().size > 65536) {
             throw SkydiveFailure("The Skydive message exceeded its 64 KiB protocol limit.")
         }
-        if (type == "input.text.append") pending += eventId
+        if (type == "input.text.append") pending[eventId] = pendingText.orEmpty()
         if (!session.send(event)) throw SkydiveDisconnected()
     }
 
@@ -432,7 +537,7 @@ class SkydiveAgent(
         commands.releaseModifiers()
         // Once dequeued, even a failed send must not block the next conversation or be replayed.
         sentRevision = correction.revision
-        send("input.text.append") {
+        send("input.text.append", pendingText = correction.text) {
             put("text", correction.text)
             put("source", "typed")
             put("submission_id", UUID.randomUUID().toString())
@@ -448,8 +553,13 @@ class SkydiveAgent(
         if (interrupted || isStopped) return null
         when (event.str("type")) {
             "input.accepted" -> {
-                if (pending.remove(event.str("client_event_id")) && pending.isEmpty()) {
-                    progress(SessionPhase.THINKING, "Message received")
+                val accepted = pending.remove(event.str("client_event_id"))
+                if (accepted != null) {
+                    consecutiveDisplayChanges = 0
+                    handoff.recordUserPrompt(accepted)
+                    if (pending.isEmpty()) {
+                        progress(SessionPhase.THINKING, "Message received")
+                    }
                 }
             }
 
@@ -482,6 +592,7 @@ class SkydiveAgent(
                 if (session.overlayProblem == null) session.showLabel(text)
                 if (answers == 0 && text != null) {
                     latestReply = text
+                    handoff.recordAssistantReply(text)
                     session.showReply(text)
                 }
                 spoken(text)
@@ -593,7 +704,7 @@ class SkydiveAgent(
                             progress(SessionPhase.ACTING, "Waiting…")
                             val correction = withTimeoutOrNull(action.millis) { corrections.receive() }
                             if (correction != null) {
-                                steer(correction)
+                                enqueueOrSteer(correction)
                                 succeeded = false
                             } else {
                                 progress(SessionPhase.LISTENING, idle)
@@ -643,6 +754,9 @@ class SkydiveAgent(
                             synchronized(control) {
                                 pendingDisplaySwitch = DisplaySwitchRequest(action.background, action.task, fromModel = true)
                             }
+                            handoff.recordAction(
+                                if (action.background) "Switched to background display" else "Switched to main screen",
+                            )
                             steps +=
                                 PhoneActionStep(
                                     number = steps.size + 1,
@@ -668,6 +782,7 @@ class SkydiveAgent(
                             val opened = session.openApp(action.query, stillCurrent)
                             lastInputWallMillis = currentTimeMillis()
                             effects++
+                            handoff.recordAction("Opened $opened")
                             steps +=
                                 PhoneActionStep(
                                     number = steps.size + 1,
@@ -696,6 +811,7 @@ class SkydiveAgent(
                                 lastInputWallMillis = currentTimeMillis()
                                 effects++
                             }
+                            handoff.recordAction(summary)
                             steps +=
                                 PhoneActionStep(
                                     number = steps.size + 1,
@@ -823,7 +939,7 @@ class SkydiveAgent(
             }
         // Pipelined inputs sent before the decision cannot be a reaction to a refusal.
         if (!approved || checking) denyDeferred = true
-        correction?.let(::steer)
+        correction?.let(::enqueueOrSteer)
         if (!approved && correction == null) progress(SessionPhase.LISTENING, "הפעולה לא אושרה")
         return approved && !checking
     }
@@ -889,7 +1005,9 @@ class SkydiveAgent(
         val mark = ink as? SkydiveInk.Mark
         mark?.label?.let {
             answers++
+            consecutiveDisplayChanges = 0
             latestReply = it
+            handoff.recordAssistantReply(it)
             session.showReply(it)
             spoken(it)
         }
@@ -950,7 +1068,9 @@ class SkydiveAgent(
                 }
                 lastInputWallMillis = currentTimeMillis()
                 effects++
+                consecutiveDisplayChanges = 0
                 status = "ok"
+                handoff.recordAction(action.detail)
             }
             if (gestureInterrupted) {
                 commands.discardDrag()
@@ -993,6 +1113,8 @@ class SkydiveAgent(
         const val SHUTDOWN_TIMEOUT_MILLIS = 3_000L
         const val CONFIRM_TIMEOUT_MILLIS = 60_000L
         const val GESTURE_INTERRUPT_PAUSE_MILLIS = 500L
+        const val MAX_CONSECUTIVE_DISPLAY_CHANGES = 5
+        const val DISPLAY_STABLE_MILLIS = 5_000L
         val AFTER_DENIAL = setOf(CONFIRM_CANCEL, "computer.stop", "computer.hangup")
         val POINTER_COMMANDS = setOf("computer.click", "computer.scroll", "computer.drag", "computer.release")
         val CODE = Regex("[A-Za-z0-9_.:-]{1,64}")

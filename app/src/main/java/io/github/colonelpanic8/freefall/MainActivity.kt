@@ -38,7 +38,6 @@ class MainActivity : ComponentActivity() {
     private var pendingPrompt: String? = null
     private var pendingVoiceAssistant = false
     private var awaitingMicPermission = false
-    private var dictating = false
 
     private val micPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -76,7 +75,7 @@ class MainActivity : ComponentActivity() {
 
     private val dictation =
         registerForActivityResult(DictateSpeech()) { result ->
-            dictating = false
+            freefall.onMainActivityDictationEnded()
             when (result) {
                 is DictationResult.Heard -> submit(result.text)
                 DictationResult.Cancelled -> Unit
@@ -215,8 +214,7 @@ class MainActivity : ComponentActivity() {
                     },
                     onCompleteOnboarding = { controller.settings.setOnboardingDone(true) },
                     onSwitchDisplayMode = { background ->
-                        controller.switchDisplayMode(background)
-                        if (!background) returnToSharedApp()
+                        if (controller.switchDisplayMode(background) && !background) returnToSharedApp()
                     },
                     onVirtualTap = controller::sendVirtualTap,
                     onVirtualSwipe = controller::sendVirtualSwipe,
@@ -263,8 +261,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        dictating = false
-        freefall.backgroundSince.value = null
+        freefall.onMainActivityStarted()
         freefall.shizukuHost?.attach(this)
     }
 
@@ -282,14 +279,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         freefall.shizukuHost?.detach(this)
-        if (!dictating) freefall.backgroundSince.value = System.currentTimeMillis()
+        freefall.onMainActivityStopped()
         super.onStop()
     }
 
     override fun onDestroy() {
-        if (!isChangingConfigurations && freefall.backgroundSince.value == null) {
-            freefall.backgroundSince.value = System.currentTimeMillis()
-        }
+        freefall.onMainActivityDestroyed(isChangingConfigurations)
         super.onDestroy()
     }
 
@@ -325,17 +320,28 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun launchDictation() {
-        dictating = true
+        freefall.onMainActivityDictationStarted()
         try {
             dictation.launch("מה תרצה שצנחן יעשה בטלפון?")
         } catch (_: ActivityNotFoundException) {
-            dictating = false
+            freefall.onMainActivityDictationEnded()
             Toast.makeText(this, "אין אפליקציית זיהוי דיבור מותקנת במכשיר.", Toast.LENGTH_LONG).show()
         }
     }
 
     private fun returnToSharedApp() {
-        if (!isDestroyed && !isFinishing && !moveTaskToBack(true)) {
+        if (isDestroyed || isFinishing) return
+        if (moveTaskToBack(true)) return
+        val sentHome =
+            runCatching {
+                startActivity(
+                    Intent(Intent.ACTION_MAIN)
+                        .addCategory(Intent.CATEGORY_HOME)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+                true
+            }.getOrDefault(false)
+        if (!sentHome) {
             Toast.makeText(this, "עבור לאפליקציה שתרצה לשתף כדי להמשיך עם צנחן.", Toast.LENGTH_LONG).show()
         }
     }

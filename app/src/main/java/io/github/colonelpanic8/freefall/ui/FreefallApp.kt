@@ -385,7 +385,9 @@ internal fun FreefallApp(
                                         ) { Text("המשך") }
                                     }
                                 }
-                                if (virtualDisplaySupported && screenControl.shizukuReady && session.phase != SessionPhase.CONNECTING) {
+                                if (virtualDisplaySupported && (screenControl.shizukuReady || session.virtualDisplay) &&
+                                    session.phase != SessionPhase.CONNECTING
+                                ) {
                                     TextButton(
                                         onClick = { onSwitchDisplayMode(!session.virtualDisplay) },
                                         modifier = Modifier.fillMaxWidth(),
@@ -1012,6 +1014,7 @@ private fun ActiveSessionContent(
             text =
                 when {
                     session.phase == SessionPhase.CONNECTING -> "מתחבר…"
+                    session.streamIssue != null -> "בעיה בשיתוף המסך"
                     session.micIssue != null -> "המיקרופון לא זמין"
                     session.speaking -> if (session.virtualDisplay) "מקריא תשובה מהרקע" else "מקריא תשובה…"
                     session.virtualDisplay -> "פעיל במסך פרטי ברקע"
@@ -1026,8 +1029,16 @@ private fun ActiveSessionContent(
                         session.statusLine.takeIf { it.isNotBlank() }?.let(::hebrewStatusText) ?: "מתחבר ל-OpenAI Skydive…"
                     }
 
+                    session.streamIssue != null -> {
+                        hebrewStatusText(session.streamIssue)
+                    }
+
                     session.micIssue != null -> {
                         hebrewStatusText(session.micIssue)
+                    }
+
+                    session.statusLine.contains("ייתכן שההודעה האחרונה") -> {
+                        hebrewStatusText(session.statusLine)
                     }
 
                     session.virtualDisplay -> {

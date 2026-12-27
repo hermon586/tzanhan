@@ -47,6 +47,7 @@ class FreefallVoiceInteractionSession(
     context: Context,
 ) : VoiceInteractionSession(context) {
     private val card = AssistantCard(context, ::hide)
+    private val controller get() = (context.applicationContext as FreefallApplication).controller
 
     override fun onCreateContentView(): View = card.createView()
 
@@ -55,15 +56,18 @@ class FreefallVoiceInteractionSession(
         showFlags: Int,
     ) {
         super.onShow(args, showFlags)
+        controller.registerAssistantSurface(this, ::hide)
         card.show()
     }
 
     override fun onHide() {
+        controller.unregisterAssistantSurface(this)
         card.dismiss()
         super.onHide()
     }
 
     override fun onDestroy() {
+        controller.unregisterAssistantSurface(this)
         card.destroy()
         super.onDestroy()
     }
@@ -354,6 +358,11 @@ internal class AssistantCard(
             renderSetupNotice(message)
             return
         }
+        // Dismiss the translucent FLAG_SECURE assistant surface once a live session switches to the unlocked main display.
+        if (state.active && !state.virtualDisplay && keyguard?.isKeyguardLocked != true && power?.isInteractive != false) {
+            hide()
+            return
+        }
         if (state.active && state.assistantMode && state.phase == SessionPhase.CONNECTING && !state.earlyListening) awaitingReady = true
         if (awaitingReady && state.active && (state.earlyListening || state.phase == SessionPhase.LISTENING) && !state.micMuted &&
             state.micIssue == null
@@ -371,7 +380,7 @@ internal class AssistantCard(
             when {
                 state.earlyListening -> cardColors.primary
                 !state.active || state.phase == SessionPhase.CONNECTING -> cardColors.outline
-                state.micIssue != null || state.micMuted -> cardColors.tertiary
+                state.streamIssue != null || state.micIssue != null || state.micMuted -> cardColors.tertiary
                 else -> cardColors.primary
             }.toArgb(),
         )
@@ -382,6 +391,7 @@ internal class AssistantCard(
                 state.phase == SessionPhase.CONNECTING -> "מתחבר$suffix"
                 state.speaking -> "מדבר$suffix"
                 state.phase == SessionPhase.ACTING -> "פועל$suffix"
+                state.streamIssue != null -> "בעיה בשיתוף המסך"
                 state.micIssue != null -> "מיקרופון לא זמין"
                 state.phase == SessionPhase.THINKING -> "חושב$suffix"
                 state.micMuted -> "מיקרופון מושתק$suffix"
@@ -392,6 +402,10 @@ internal class AssistantCard(
                 !state.active -> {
                     val raw = state.errorBanner ?: state.latestReply ?: state.lastResult?.summary ?: "הסשן הסתיים."
                     hebrewStatusText(raw)
+                }
+
+                state.streamIssue != null -> {
+                    hebrewStatusText(state.streamIssue)
                 }
 
                 state.micIssue != null -> {
